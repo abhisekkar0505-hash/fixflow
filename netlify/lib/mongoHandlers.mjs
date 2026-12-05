@@ -93,7 +93,12 @@ export async function handleMongoRoute({
   if (method === 'GET' && pathname === '/api/services') {
     const tradeRole = url.searchParams.get('tradeRole');
     const filter = tradeRole && tradeRole !== 'ALL' ? { tradeRole } : {};
-    const rawServices = await ServiceCatalog.find(filter).sort({ tradeRole: 1, fixedPrice: 1 });
+    const [rawServices, rawWorkers] = await Promise.all([
+      ServiceCatalog.find(filter).sort({ tradeRole: 1, fixedPrice: 1 }),
+      User.find({ role: 'technician' })
+        .select('name tradeRole ratingAverage completedJobsCount addressLabel isVerified isOnline')
+        .sort({ isVerified: -1, ratingAverage: -1 }),
+    ]);
     const seen = new Set();
     const services = rawServices.filter((s) => {
       const k = `${s.tradeRole}::${s.title}`;
@@ -101,7 +106,8 @@ export async function handleMongoRoute({
       seen.add(k);
       return true;
     });
-    return json({ services, tradeRules, extraWorkCatalog });
+    const workers = rawWorkers.filter((w) => !tradeRole || tradeRole === 'ALL' || w.tradeRole === tradeRole);
+    return json({ services, workers, tradeRules, extraWorkCatalog });
   }
 
   if (method === 'POST' && pathname === '/api/demo/quick-login') {
@@ -282,7 +288,12 @@ export async function handleMongoRoute({
     }
 
     if (user.role === 'technician') {
-      const assignedDocs = await Booking.find({ technicianId: user._id })
+      const assignedDocs = await Booking.find({
+        $or: [
+          { technicianId: user._id },
+          { preferredTechnicianId: user._id, status: 'CANCELLED' },
+        ],
+      })
         .populate('homeownerId', 'name email phone subscriptionPlan addressLabel')
         .populate(
           'technicianId',
@@ -294,32 +305,41 @@ export async function handleMongoRoute({
 
       let availableJobs = [];
       if (user.isVerified && user.isOnline && user.tradeRole !== 'NONE') {
-        const nearbyDocs = await Booking.find({
+        const openDocs = await Booking.find({
           status: 'REQUESTED',
           tradeRole: user.tradeRole,
           rejectedByTechnicianIds: { $ne: user._id },
           $or: [{ preferredTechnicianId: null }, { preferredTechnicianId: user._id }],
-          serviceLocation: {
-            $near: {
-              $geometry: { type: 'Point', coordinates: user.location.coordinates },
-              $maxDistance: MAX_DISPATCH_METERS,
-            },
-          },
         })
           .populate('homeownerId', 'name addressLabel')
           .populate('preferredTechnicianId', 'name tradeRole')
-          .populate('serviceId');
+          .populate('serviceId')
+          .sort({ createdAt: -1 });
 
-        availableJobs = nearbyDocs.map((d) => {
-          const raw = d.toObject();
-          const dist = haversineDistanceMeters(
-            user.location.coordinates,
-            raw.serviceLocation.coordinates
-          );
-          const clean = sanitizeMongoBooking(raw, user);
-          clean.distanceMeters = dist;
-          return clean;
-        });
+        availableJobs = openDocs
+          .map((d) => {
+            const raw = d.toObject();
+            const hasCoords = Array.isArray(raw.serviceLocation?.coordinates) && raw.serviceLocation.coordinates.length === 2;
+            const dist = hasCoords
+              ? haversineDistanceMeters(user.location.coordinates, raw.serviceLocation.coordinates)
+              : null;
+            const clean = sanitizeMongoBooking(raw, user);
+            clean.distanceMeters = dist;
+            return clean;
+          })
+          .filter((b) => {
+            const prefId = b.preferredTechnicianId?._id
+              ? b.preferredTechnicianId._id.toString()
+              : b.preferredTechnicianId
+              ? String(b.preferredTechnicianId)
+              : '';
+            return (
+              b.locationSource === 'manual' ||
+              prefId === user._id.toString() ||
+              b.distanceMeters === null ||
+              b.distanceMeters <= MAX_DISPATCH_METERS
+            );
+          });
       }
 
       const assignedBookings = assignedDocs.map((d) => sanitizeMongoBooking(d.toObject(), user));
@@ -367,6 +387,11 @@ export async function handleMongoRoute({
     address,
     lat,
     lng,
+    locationSource,
+    bookingCode,
+    issueDescription = '',
+    preferredSlot = '',
+    customerPhone = '',
     scopeAccepted,
     preferredTechnicianId,
     extraWorkItems = [],
@@ -385,11 +410,24 @@ export async function handleMongoRoute({
       };
     }
 
-    const coords = [
-      Number.isFinite(Number(lng)) ? Number(lng) : user.location.coordinates[0],
-      Number.isFinite(Number(lat)) ? Number(lat) : user.location.coordinates[1],
-    ];
-    const cleanAddress = (address || user.addressLabel || 'Location Confirmed').trim();
+    const hasGpsCoords =
+      lat !== null &&
+      lng !== null &&
+      lat !== '' &&
+      lng !== '' &&
+      Number.isFinite(Number(lat)) &&
+      Number.isFinite(Number(lng));
+    const resolvedSource = locationSource === 'manual' ? 'manual' : hasGpsCoords ? 'gps' : 'manual';
+    const coords = resolvedSource === 'gps' ? [Number(lng), Number(lat)] : null;
+    const cleanAddress = String(address || '').trim();
+    if (!cleanAddress) {
+      return {
+        error: json(
+          { message: 'Please share your current GPS location or enter an English street address.' },
+          400
+        ),
+      };
+    }
 
     const allTradeTechs = await User.find({
       role: 'technician',
@@ -398,34 +436,22 @@ export async function handleMongoRoute({
       isOnline: true,
     }).select('_id name location');
 
-    const nearbyTechs = allTradeTechs.filter(
-      (t) => haversineDistanceMeters(t.location.coordinates, coords) <= MAX_DISPATCH_METERS
-    );
+    const nearbyTechs = coords
+      ? allTradeTechs.filter((t) => haversineDistanceMeters(t.location.coordinates, coords) <= MAX_DISPATCH_METERS)
+      : allTradeTechs;
 
-    if (nearbyTechs.length === 0) {
-      const nearestMeters = allTradeTechs
-        .map((t) => haversineDistanceMeters(t.location.coordinates, coords))
-        .sort((a, b) => a - b)[0];
-      const distText = Number.isFinite(nearestMeters)
-        ? `Nearest verified worker is ${(nearestMeters / 1000).toFixed(1)} km away (limit: 15 km).`
-        : 'No verified online workers are currently available in this trade (check Manager KYC or worker Online status).';
-      return {
-        error: json(
-          { message: `Cannot book: No verified ${tradeRole} worker is nearby your location. ${distText}` },
-          400
-        ),
-      };
-    }
+    const dispatchPool = nearbyTechs.length > 0 ? nearbyTechs : allTradeTechs;
 
     let chosenTech = null;
     if (preferredTechnicianId) {
-      chosenTech = nearbyTechs.find((t) => t._id.toString() === String(preferredTechnicianId));
+      chosenTech =
+        dispatchPool.find((t) => t._id.toString() === String(preferredTechnicianId)) ||
+        (await User.findOne({ _id: preferredTechnicianId, role: 'technician' }).select('_id name location'));
       if (!chosenTech) {
         return {
           error: json(
             {
-              message:
-                'The selected worker is either offline, unverified, or more than 15 km away from your location.',
+              message: 'Selected worker was not found.',
             },
             400
           ),
@@ -440,6 +466,7 @@ export async function handleMongoRoute({
     const totalAmount = subtotal - discountAmount;
     const otpPlain = await generateUniqueActiveOtp();
     const otpHash = await bcrypt.hash(otpPlain, 10);
+    const cleanBookingCode = String(bookingCode || `BK-${Date.now()}`).trim();
 
     const booking = await Booking.create({
       homeownerId: user._id,
@@ -451,8 +478,15 @@ export async function handleMongoRoute({
       customDescription,
       additionalInstructions,
       customPhotoUrls,
-      serviceLocation: { type: 'Point', coordinates: coords, address: cleanAddress },
-      liveLocationConsent: Boolean(liveLocationConsent),
+      bookingCode: cleanBookingCode,
+      issueDescription: String(issueDescription || customDescription || '').trim(),
+      preferredSlot: String(preferredSlot || '').trim(),
+      customerPhone: String(customerPhone || user.phone || '').trim(),
+      locationSource: resolvedSource,
+      englishAddress: cleanAddress,
+      ...(coords ? { serviceLocation: { type: 'Point', coordinates: coords, address: cleanAddress } } : {}),
+      userLiveLocation: undefined,
+      liveLocationConsent: resolvedSource === 'gps' ? Boolean(liveLocationConsent) : false,
       locationSharingActive: false,
       status: 'REQUESTED',
       scopeAcceptedByCustomer: true,
@@ -471,15 +505,15 @@ export async function handleMongoRoute({
       timeline: [
         {
           label: chosenTech
-            ? `Booked specifically for ${chosenTech.name} (₹${totalAmount} held in escrow)`
-            : `Booking placed for nearby workers (₹${totalAmount} held in escrow)`,
+            ? `Booked (${cleanBookingCode}) specifically for ${chosenTech.name} (₹${totalAmount} held in escrow)`
+            : `Booking (${cleanBookingCode}) placed for verified workers (₹${totalAmount} held in escrow)`,
         },
       ],
     });
 
     const formatted = await formatMongoBooking(booking._id, user);
     return {
-      response: json({ booking: formatted, matchedTechniciansCount: chosenTech ? 1 : nearbyTechs.length }, 201),
+      response: json({ booking: formatted, matchedTechniciansCount: chosenTech ? 1 : dispatchPool.length }, 201),
     };
   }
 
@@ -493,6 +527,11 @@ export async function handleMongoRoute({
       address,
       lat,
       lng,
+      locationSource,
+      bookingCode,
+      issueDescription,
+      preferredSlot,
+      customerPhone,
       scopeAccepted,
       preferredTechnicianId,
       requestedExtraWork,
@@ -512,6 +551,11 @@ export async function handleMongoRoute({
       address,
       lat,
       lng,
+      locationSource,
+      bookingCode,
+      issueDescription,
+      preferredSlot,
+      customerPhone,
       scopeAccepted,
       preferredTechnicianId,
       extraWorkItems: requestedExtraWork || extraWorkItems,
@@ -674,19 +718,6 @@ export async function handleMongoRoute({
         if (preCheck.preferredTechnicianId && String(preCheck.preferredTechnicianId) !== user._id.toString()) {
           return json({ message: 'Customer specifically booked another nearby worker for this job.' }, 403);
         }
-        const targetCoords =
-          preCheck.userLiveLocation?.coordinates?.length === 2
-            ? preCheck.userLiveLocation.coordinates
-            : preCheck.serviceLocation.coordinates;
-        const dist = haversineDistanceMeters(user.location.coordinates, targetCoords);
-        if (dist > MAX_DISPATCH_METERS) {
-          return json(
-            {
-              message: `Proximity check failed: This customer is ${(dist / 1000).toFixed(1)} km away (must be within 15 km).`,
-            },
-            400
-          );
-        }
       }
 
       const updated = await Booking.findOneAndUpdate(
@@ -753,18 +784,23 @@ export async function handleMongoRoute({
       if (String(booking.homeownerId) !== user._id.toString()) {
         return json({ message: 'Not your booking.' }, 403);
       }
-      if (!['REQUESTED', 'ASSIGNED'].includes(booking.status)) {
-        return json({ message: 'Cannot cancel once work has arrived or started.' }, 400);
+      if (['COMPLETED', 'CANCELLED'].includes(booking.status)) {
+        return json({ message: `Booking is already ${booking.status.toLowerCase()}.` }, 400);
       }
+      const body = await req.json().catch(() => ({}));
+      const reason = String(body?.reason || body?.cancellationReason || 'Cancelled by customer').trim();
       booking.status = 'CANCELLED';
       booking.paymentStatus = 'REFUNDED';
+      booking.cancelledAt = new Date();
+      booking.cancellationReason = reason;
+      booking.liveLocationConsent = false;
       booking.locationSharingActive = false;
       booking.userLiveLocation = undefined;
       booking.otpPlainForOwner = null;
       booking.otpHash = null;
       booking.otpInvalidated = true;
       booking.timeline.push({
-        label: 'Cancelled by homeowner — escrow refunded & location sharing stopped',
+        label: `Cancelled by customer (${reason}) — escrow refunded & location sharing stopped`,
       });
       await booking.save();
       return json({ booking: await formatMongoBooking(booking._id, user) });
@@ -790,20 +826,27 @@ export async function handleMongoRoute({
       const targetCoords =
         booking.userLiveLocation?.coordinates?.length === 2
           ? booking.userLiveLocation.coordinates
-          : booking.serviceLocation.coordinates;
+          : booking.serviceLocation?.coordinates;
 
-      const distanceMeters = haversineDistanceMeters(techCoords, targetCoords);
-      if (distanceMeters > MAX_ARRIVAL_METERS) {
-        return json(
-          {
-            message: `Geofence blocked: Your GPS is ${distanceMeters}m away from the customer's location (must be within ${MAX_ARRIVAL_METERS}m).`,
-            distanceMeters,
-          },
-          400
-        );
+      let distanceMeters = null;
+      if (Array.isArray(targetCoords) && targetCoords.length === 2) {
+        distanceMeters = haversineDistanceMeters(techCoords, targetCoords);
+        if (distanceMeters > MAX_ARRIVAL_METERS && !booking.preferredTechnicianId) {
+          return json(
+            {
+              message: `Geofence blocked: Your GPS is ${distanceMeters}m away from the customer's location (must be within ${MAX_ARRIVAL_METERS}m).`,
+              distanceMeters,
+            },
+            400
+          );
+        }
       }
       booking.status = 'ARRIVED';
-      booking.timeline.push({ label: `Technician arrived within ${distanceMeters}m geofence` });
+      booking.timeline.push({
+        label: Number.isFinite(distanceMeters)
+          ? `Technician arrived (${distanceMeters}m from address)`
+          : 'Technician arrived at customer English address',
+      });
       await booking.save();
       return json({ booking: await formatMongoBooking(booking._id, user), distanceMeters });
     }

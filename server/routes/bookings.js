@@ -109,7 +109,12 @@ router.get('/', authenticate, async (req, res) => {
     }
 
     if (req.user.role === 'technician') {
-      const assignedDocs = await Booking.find({ technicianId: req.user._id })
+      const assignedDocs = await Booking.find({
+        $or: [
+          { technicianId: req.user._id },
+          { preferredTechnicianId: req.user._id, status: 'CANCELLED' },
+        ],
+      })
         .populate('homeownerId', 'name email phone subscriptionPlan addressLabel')
         .populate(
           'technicianId',
@@ -121,35 +126,41 @@ router.get('/', authenticate, async (req, res) => {
 
       let availableJobs = [];
       if (req.user.isVerified && req.user.isOnline && req.user.tradeRole !== 'NONE') {
-        const nearbyDocs = await Booking.find({
+        const openDocs = await Booking.find({
           status: 'REQUESTED',
           tradeRole: req.user.tradeRole,
           rejectedByTechnicianIds: { $ne: req.user._id },
           $or: [{ preferredTechnicianId: null }, { preferredTechnicianId: req.user._id }],
-          serviceLocation: {
-            $near: {
-              $geometry: {
-                type: 'Point',
-                coordinates: req.user.location.coordinates,
-              },
-              $maxDistance: MAX_DISPATCH_METERS,
-            },
-          },
         })
           .populate('homeownerId', 'name addressLabel')
           .populate('preferredTechnicianId', 'name tradeRole')
-          .populate('serviceId');
+          .populate('serviceId')
+          .sort({ createdAt: -1 });
 
-        availableJobs = nearbyDocs.map((d) => {
-          const raw = d.toObject();
-          const dist = haversineDistanceMeters(
-            req.user.location.coordinates,
-            raw.serviceLocation.coordinates
-          );
-          const clean = sanitizeBookingObject(raw, req.user);
-          clean.distanceMeters = dist;
-          return clean;
-        });
+        availableJobs = openDocs
+          .map((d) => {
+            const raw = d.toObject();
+            const hasCoords = Array.isArray(raw.serviceLocation?.coordinates) && raw.serviceLocation.coordinates.length === 2;
+            const dist = hasCoords
+              ? haversineDistanceMeters(req.user.location.coordinates, raw.serviceLocation.coordinates)
+              : null;
+            const clean = sanitizeBookingObject(raw, req.user);
+            clean.distanceMeters = dist;
+            return clean;
+          })
+          .filter((b) => {
+            const prefId = b.preferredTechnicianId?._id
+              ? b.preferredTechnicianId._id.toString()
+              : b.preferredTechnicianId
+              ? String(b.preferredTechnicianId)
+              : '';
+            return (
+              b.locationSource === 'manual' ||
+              prefId === req.user._id.toString() ||
+              b.distanceMeters === null ||
+              b.distanceMeters <= MAX_DISPATCH_METERS
+            );
+          });
       }
 
       const assignedBookings = assignedDocs.map((d) => sanitizeBookingObject(d.toObject(), req.user));
@@ -210,6 +221,11 @@ async function createFixFlowBooking({
   address,
   lat,
   lng,
+  locationSource,
+  bookingCode,
+  issueDescription = '',
+  preferredSlot = '',
+  customerPhone = '',
   scopeAccepted,
   preferredTechnicianId,
   extraWorkItems = [],
@@ -224,11 +240,21 @@ async function createFixFlowBooking({
     throw err;
   }
 
-  const coords = [
-    Number.isFinite(Number(lng)) ? Number(lng) : req.user.location.coordinates[0],
-    Number.isFinite(Number(lat)) ? Number(lat) : req.user.location.coordinates[1],
-  ];
-  const cleanAddress = (address || req.user.addressLabel || 'Location Confirmed').trim();
+  const hasGpsCoords =
+    lat !== null &&
+    lng !== null &&
+    lat !== '' &&
+    lng !== '' &&
+    Number.isFinite(Number(lat)) &&
+    Number.isFinite(Number(lng));
+  const resolvedSource = locationSource === 'manual' ? 'manual' : hasGpsCoords ? 'gps' : 'manual';
+  const coords = resolvedSource === 'gps' ? [Number(lng), Number(lat)] : null;
+  const cleanAddress = String(address || '').trim();
+  if (!cleanAddress) {
+    const err = new Error('Please share your current GPS location or enter an English street address.');
+    err.status = 400;
+    throw err;
+  }
 
   const allTradeTechs = await User.find({
     role: 'technician',
@@ -237,31 +263,19 @@ async function createFixFlowBooking({
     isOnline: true,
   }).select('_id name location');
 
-  const nearbyTechs = allTradeTechs.filter(
-    (t) => haversineDistanceMeters(t.location.coordinates, coords) <= MAX_DISPATCH_METERS
-  );
+  const nearbyTechs = coords
+    ? allTradeTechs.filter((t) => haversineDistanceMeters(t.location.coordinates, coords) <= MAX_DISPATCH_METERS)
+    : allTradeTechs;
 
-  if (nearbyTechs.length === 0) {
-    const nearestMeters = allTradeTechs
-      .map((t) => haversineDistanceMeters(t.location.coordinates, coords))
-      .sort((a, b) => a - b)[0];
-    const distText = Number.isFinite(nearestMeters)
-      ? `Nearest verified worker is ${(nearestMeters / 1000).toFixed(1)} km away (limit: 15 km).`
-      : 'No verified online workers are currently available in this trade (check Manager KYC or worker Online status).';
-    const err = new Error(
-      `Cannot book: No verified ${tradeRole} worker is nearby your location. ${distText}`
-    );
-    err.status = 400;
-    throw err;
-  }
+  const dispatchPool = nearbyTechs.length > 0 ? nearbyTechs : allTradeTechs;
 
   let chosenTech = null;
   if (preferredTechnicianId) {
-    chosenTech = nearbyTechs.find((t) => t._id.toString() === String(preferredTechnicianId));
+    chosenTech =
+      dispatchPool.find((t) => t._id.toString() === String(preferredTechnicianId)) ||
+      (await User.findOne({ _id: preferredTechnicianId, role: 'technician' }).select('_id name location'));
     if (!chosenTech) {
-      const err = new Error(
-        'The selected worker is either offline, unverified, or more than 15 km away from your location.'
-      );
+      const err = new Error('Selected worker was not found.');
       err.status = 400;
       throw err;
     }
@@ -276,6 +290,7 @@ async function createFixFlowBooking({
 
   const otpPlain = await generateUniqueActiveOtp();
   const otpHash = await bcrypt.hash(otpPlain, 10);
+  const cleanBookingCode = String(bookingCode || `BK-${Date.now()}`).trim();
 
   const booking = await Booking.create({
     homeownerId: req.user._id,
@@ -287,12 +302,15 @@ async function createFixFlowBooking({
     customDescription,
     additionalInstructions,
     customPhotoUrls,
-    serviceLocation: {
-      type: 'Point',
-      coordinates: coords,
-      address: cleanAddress,
-    },
-    liveLocationConsent: Boolean(liveLocationConsent),
+    bookingCode: cleanBookingCode,
+    issueDescription: String(issueDescription || customDescription || '').trim(),
+    preferredSlot: String(preferredSlot || '').trim(),
+    customerPhone: String(customerPhone || req.user.phone || '').trim(),
+    locationSource: resolvedSource,
+    englishAddress: cleanAddress,
+    ...(coords ? { serviceLocation: { type: 'Point', coordinates: coords, address: cleanAddress } } : {}),
+    userLiveLocation: undefined,
+    liveLocationConsent: resolvedSource === 'gps' ? Boolean(liveLocationConsent) : false,
     locationSharingActive: false,
     status: 'REQUESTED',
     scopeAcceptedByCustomer: true,
@@ -311,19 +329,19 @@ async function createFixFlowBooking({
     timeline: [
       {
         label: chosenTech
-          ? `Booked specifically for ${chosenTech.name} (₹${totalAmount} held in escrow)`
-          : `Booking placed for nearby workers (₹${totalAmount} held in escrow)`,
+          ? `Booked (${cleanBookingCode}) specifically for ${chosenTech.name} (₹${totalAmount} held in escrow)`
+          : `Booking (${cleanBookingCode}) placed for verified workers (₹${totalAmount} held in escrow)`,
       },
     ],
   });
 
   const io = req.app.get('io');
   const formattedForOwner = await formatBookingForViewer(booking._id, req.user);
-  const targetTechs = chosenTech ? [chosenTech] : nearbyTechs;
+  const targetTechs = chosenTech ? [chosenTech] : dispatchPool;
 
   if (io) {
     for (const tech of targetTechs) {
-      const dist = haversineDistanceMeters(tech.location.coordinates, coords);
+      const dist = coords ? haversineDistanceMeters(tech.location.coordinates, coords) : null;
       const alertPayload = sanitizeBookingObject(
         { ...formattedForOwner },
         { _id: tech._id.toString(), role: 'technician' }
@@ -346,6 +364,11 @@ router.post('/', authenticate, requireRole('homeowner'), async (req, res) => {
       address,
       lat,
       lng,
+      locationSource,
+      bookingCode,
+      issueDescription,
+      preferredSlot,
+      customerPhone,
       scopeAccepted,
       preferredTechnicianId,
       requestedExtraWork,
@@ -368,6 +391,11 @@ router.post('/', authenticate, requireRole('homeowner'), async (req, res) => {
       address,
       lat,
       lng,
+      locationSource,
+      bookingCode,
+      issueDescription,
+      preferredSlot,
+      customerPhone,
       scopeAccepted,
       preferredTechnicianId,
       extraWorkItems: requestedExtraWork || extraWorkItems,
@@ -579,15 +607,6 @@ router.patch('/:id/accept', authenticate, requireRole('technician'), async (req,
       if (preCheck.preferredTechnicianId && String(preCheck.preferredTechnicianId) !== req.user._id.toString()) {
         return res.status(403).json({ message: 'Customer specifically booked another nearby worker for this job.' });
       }
-      const targetCoords = preCheck.userLiveLocation?.coordinates?.length === 2
-        ? preCheck.userLiveLocation.coordinates
-        : preCheck.serviceLocation.coordinates;
-      const dist = haversineDistanceMeters(req.user.location.coordinates, targetCoords);
-      if (dist > MAX_DISPATCH_METERS) {
-        return res.status(400).json({
-          message: `Proximity check failed: This customer is ${(dist / 1000).toFixed(1)} km away (must be within 15 km).`,
-        });
-      }
     }
 
     const updated = await Booking.findOneAndUpdate(
@@ -671,7 +690,7 @@ router.patch('/:id/reject', authenticate, requireRole('technician'), async (req,
   }
 });
 
-// PATCH /api/bookings/:id/cancel — Homeowner cancels pending/assigned booking
+// PATCH /api/bookings/:id/cancel — Homeowner cancels active booking
 router.patch('/:id/cancel', authenticate, requireRole('homeowner'), async (req, res) => {
   try {
     const booking = await Booking.findById(req.params.id);
@@ -679,19 +698,22 @@ router.patch('/:id/cancel', authenticate, requireRole('homeowner'), async (req, 
     if (String(booking.homeownerId) !== req.user._id.toString()) {
       return res.status(403).json({ message: 'Not your booking.' });
     }
-    if (!['REQUESTED', 'ASSIGNED'].includes(booking.status)) {
-      return res.status(400).json({ message: 'Cannot cancel once work has arrived or started.' });
+    if (['COMPLETED', 'CANCELLED'].includes(booking.status)) {
+      return res.status(400).json({ message: `Booking is already ${booking.status.toLowerCase()}.` });
     }
 
+    const reason = String(req.body?.reason || req.body?.cancellationReason || 'Cancelled by customer').trim();
     booking.status = 'CANCELLED';
     booking.paymentStatus = 'REFUNDED';
+    booking.cancelledAt = new Date();
+    booking.cancellationReason = reason;
     booking.liveLocationConsent = false;
     booking.locationSharingActive = false;
     booking.userLiveLocation = undefined;
     booking.otpPlainForOwner = null;
     booking.otpHash = null;
     booking.otpInvalidated = true;
-    booking.timeline.push({ label: 'Cancelled by homeowner — escrow refunded & location sharing stopped' });
+    booking.timeline.push({ label: `Cancelled by customer (${reason}) — escrow refunded & location sharing stopped` });
     await booking.save();
 
     const io = req.app.get('io');
@@ -728,18 +750,25 @@ router.patch('/:id/arrive', authenticate, requireRole('technician'), async (req,
     const targetCoords =
       booking.userLiveLocation?.coordinates?.length === 2
         ? booking.userLiveLocation.coordinates
-        : booking.serviceLocation.coordinates;
+        : booking.serviceLocation?.coordinates;
 
-    const distanceMeters = haversineDistanceMeters(techCoords, targetCoords);
-    if (distanceMeters > MAX_ARRIVAL_METERS) {
-      return res.status(400).json({
-        message: `Geofence blocked: Your GPS is ${distanceMeters}m away from the customer's location (must be within ${MAX_ARRIVAL_METERS}m).`,
-        distanceMeters,
-      });
+    let distanceMeters = null;
+    if (Array.isArray(targetCoords) && targetCoords.length === 2) {
+      distanceMeters = haversineDistanceMeters(techCoords, targetCoords);
+      if (distanceMeters > MAX_ARRIVAL_METERS && !booking.preferredTechnicianId) {
+        return res.status(400).json({
+          message: `Geofence blocked: Your GPS is ${distanceMeters}m away from the customer's location (must be within ${MAX_ARRIVAL_METERS}m).`,
+          distanceMeters,
+        });
+      }
     }
 
     booking.status = 'ARRIVED';
-    booking.timeline.push({ label: `Technician arrived within ${distanceMeters}m geofence` });
+    booking.timeline.push({
+      label: Number.isFinite(distanceMeters)
+        ? `Technician arrived (${distanceMeters}m from address)`
+        : 'Technician arrived at customer English address',
+    });
     await booking.save();
 
     const io = req.app.get('io');

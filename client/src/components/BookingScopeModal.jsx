@@ -13,6 +13,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { apiRequest, JAIPUR_NEIGHBORHOODS, emitCrossTabSync } from '../api/client';
+import { reverseGeocodeEnglish } from '../utils/locationUtils';
 
 const BOOKING_AREA_OPTIONS = [
   ...JAIPUR_NEIGHBORHOODS,
@@ -144,12 +145,13 @@ export default function BookingScopeModal({
     }
     setNearbyLoading(true);
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
+      async (pos) => {
         setGpsStatus('granted');
         const lat = Number(pos.coords.latitude.toFixed(5));
         const lng = Number(pos.coords.longitude.toFixed(5));
         setLiveCoords({ lat, lng });
-        setCustomAddress(`GPS Location (${lat}, ${lng})`);
+        const parsed = await reverseGeocodeEnglish(lat, lng);
+        setCustomAddress(parsed.summary);
         checkNearby(service.tradeRole, lat, lng);
       },
       (err) => {

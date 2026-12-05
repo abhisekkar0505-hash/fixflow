@@ -9,12 +9,14 @@ import {
   LayoutGrid,
   Info,
   ClipboardList,
+  Search,
 } from 'lucide-react';
 import { DEPARTMENTS_CATALOG } from '../api/client';
 
 export default function SiteNavbar({
   currentPath,
   user,
+  userLocation = null,
   activeBookingsCount = 0,
   onNavigate,
   onOpenLocationModal,
@@ -32,16 +34,19 @@ export default function SiteNavbar({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  const shortLocation =
-    user?.addressLabel?.split(',').slice(0, 2).join(',').trim() || 'Select Location';
+  const shortLocation = userLocation?.englishAddress
+    ? userLocation.englishAddress.split(',').slice(0, 2).join(',').trim()
+    : 'Share Location';
 
   const isDeptActive = currentPath.startsWith('/departments/');
-  const isBookingsActive = ['/bookings', '/book', '/history'].includes(currentPath);
+  const isServicesActive = currentPath === '/services' || currentPath.startsWith('/book/');
+  const isBookingsActive = ['/bookings', '/history'].includes(currentPath);
+  const isWorkerActive = ['/worker-portal', '/worker'].includes(currentPath);
 
   return (
     <header className="relative z-40 border-b border-[#E5E2DA] bg-white/95 backdrop-blur">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2.5 sm:py-3">
-        {/* Left: Logo + Swiggy/Zomato Live Location Pill */}
+        {/* Left: Logo + English Location Pill */}
         <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:flex-initial">
           <button
             type="button"
@@ -59,12 +64,12 @@ export default function SiteNavbar({
             </div>
           </button>
 
-          {/* Clickable Location Pill (Mobile, Tablet, Desktop) */}
+          {/* Clickable Location Pill (never displays raw coordinates or fake defaults) */}
           <button
             type="button"
             onClick={onOpenLocationModal}
             className="flex min-w-0 max-w-[230px] items-center gap-1.5 rounded-full border border-[#DFDCD4] bg-[#FAF9F6] px-3 py-1.5 text-left text-xs transition hover:border-pine-600 hover:bg-pine-50/40 sm:max-w-[260px]"
-            title={user?.addressLabel || 'Detect or change your service location'}
+            title={userLocation?.englishAddress || 'Share your service location'}
           >
             <MapPin className="h-3.5 w-3.5 shrink-0 text-pine-600" />
             <span className="truncate font-extrabold text-ink">{shortLocation}</span>
@@ -72,7 +77,7 @@ export default function SiteNavbar({
           </button>
         </div>
 
-        {/* Desktop & Tablet Horizontal Navigation (Hidden cleanly on <768px Mobile!) */}
+        {/* Desktop & Tablet Horizontal Navigation */}
         <nav className="hidden items-center gap-1 md:flex">
           <button
             type="button"
@@ -83,6 +88,17 @@ export default function SiteNavbar({
           >
             <Home className="h-3.5 w-3.5" />
             <span>Home</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('/services')}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition ${
+              isServicesActive ? 'bg-ink text-white shadow-sm' : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
+            }`}
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span>Services &amp; Workers</span>
           </button>
 
           {/* Departments Dropdown */}
@@ -133,7 +149,7 @@ export default function SiteNavbar({
             }`}
           >
             <ClipboardList className="h-3.5 w-3.5" />
-            <span>Bookings</span>
+            <span>My Bookings</span>
             {activeBookingsCount > 0 && (
               <span
                 className={`rounded-full px-1.5 py-0.2 text-[10px] font-extrabold ${
@@ -147,8 +163,19 @@ export default function SiteNavbar({
 
           <button
             type="button"
+            onClick={() => onNavigate('/worker-portal')}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition ${
+              isWorkerActive ? 'bg-ink text-white shadow-sm' : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
+            }`}
+          >
+            <Briefcase className="h-3.5 w-3.5" />
+            <span>Worker Portal</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => onNavigate('/custom-problem')}
-            className={`hidden items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition lg:inline-flex ${
+            className={`hidden items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition xl:inline-flex ${
               currentPath === '/custom-problem'
                 ? 'bg-ink text-white shadow-sm'
                 : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
@@ -160,19 +187,8 @@ export default function SiteNavbar({
 
           <button
             type="button"
-            onClick={() => onNavigate('/worker')}
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition ${
-              currentPath === '/worker' ? 'bg-ink text-white shadow-sm' : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
-            }`}
-          >
-            <Briefcase className="h-3.5 w-3.5" />
-            <span>Worker</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => onNavigate('/about')}
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition ${
+            className={`hidden items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition lg:inline-flex ${
               currentPath === '/about' ? 'bg-ink text-white shadow-sm' : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
             }`}
           >
@@ -198,10 +214,10 @@ export default function SiteNavbar({
         <div className="hidden items-center gap-2 lg:flex">
           <button
             type="button"
-            onClick={() => onNavigate('/departments/plumbing')}
+            onClick={() => onNavigate('/services')}
             className="whitespace-nowrap rounded-full bg-pine-600 px-4 py-1.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-pine-700"
           >
-            Explore Services
+            Book a Worker
           </button>
         </div>
       </div>

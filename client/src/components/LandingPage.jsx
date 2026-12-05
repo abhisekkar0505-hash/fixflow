@@ -17,7 +17,7 @@ import {
   Hammer,
   UserCheck,
 } from 'lucide-react';
-import { TRADE_META, DEPARTMENTS_CATALOG, JAIPUR_NEIGHBORHOODS } from '../api/client';
+import { TRADE_META, DEPARTMENTS_CATALOG } from '../api/client';
 
 function TradeIcon({ tradeRole, className = 'h-5 w-5' }) {
   if (tradeRole === 'PLUMBING') return <Wrench className={className} />;
@@ -30,13 +30,12 @@ function TradeIcon({ tradeRole, className = 'h-5 w-5' }) {
 export default function LandingPage({
   user,
   services,
+  workers = [],
   tradeRules,
   activeBookingsCount = 0,
   onNavigate,
-  onSelectServiceToBook,
 }) {
   const [heroTrade, setHeroTrade] = useState('ALL');
-  const [heroAreaIdx, setHeroAreaIdx] = useState(0);
 
   const isPro = user?.subscriptionPlan === 'preventive_pro';
   const featuredServices = services.slice(0, 4);
@@ -125,10 +124,10 @@ export default function LandingPage({
                 escrow payment holds, and a 4-digit Secret Code.
               </p>
 
-              {/* Floating Quick-Booking Search Bar (Nixtio Cabin Booking UI style) */}
+              {/* Quick-Start Service Discovery Bar (zero pre-defined location defaults!) */}
               <div className="mt-7 rounded-3xl border border-[#DFDCD4] bg-[#FAF9F6] p-3 shadow-sm">
-                <div className="grid items-center gap-2 md:grid-cols-12">
-                  <div className="rounded-2xl bg-white px-4 py-2.5 md:col-span-4 border border-[#ECE9E1]">
+                <div className="grid items-center gap-2.5 md:grid-cols-12">
+                  <div className="rounded-2xl bg-white px-4 py-2.5 md:col-span-5 border border-[#ECE9E1]">
                     <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                       Specialist Trade
                     </p>
@@ -137,38 +136,35 @@ export default function LandingPage({
                       onChange={(e) => setHeroTrade(e.target.value)}
                       className="mt-0.5 w-full bg-transparent text-xs font-extrabold text-ink focus:outline-none"
                     >
-                      <option value="ALL">All 4 Verified Trades</option>
+                      <option value="ALL">All Verified Trades</option>
                       <option value="PLUMBING">🔧 Plumber</option>
                       <option value="ELECTRICAL">⚡ Electrician</option>
-                      <option value="APPLIANCE_HVAC">❄️ AC & Appliance</option>
+                      <option value="APPLIANCE_HVAC">❄️ AC &amp; Appliance</option>
+                      <option value="CLEANING">✨ Deep Cleaning</option>
                       <option value="CARPENTRY">🪚 Carpenter</option>
-                    </select>
-                  </div>
-
-                  <div className="rounded-2xl bg-white px-4 py-2.5 md:col-span-4 border border-[#ECE9E1]">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Jaipur Locality
-                    </p>
-                    <select
-                      value={heroAreaIdx}
-                      onChange={(e) => setHeroAreaIdx(Number(e.target.value))}
-                      className="mt-0.5 w-full bg-transparent text-xs font-extrabold text-ink focus:outline-none"
-                    >
-                      {JAIPUR_NEIGHBORHOODS.map((n, idx) => (
-                        <option key={n.label} value={idx}>
-                          {n.label}
-                        </option>
-                      ))}
                     </select>
                   </div>
 
                   <div className="md:col-span-4">
                     <button
-                      onClick={() => onNavigate('/book', { trade: heroTrade })}
+                      type="button"
+                      onClick={() =>
+                        onNavigate(heroTrade === 'ALL' ? '/services' : `/services?trade=${encodeURIComponent(heroTrade)}`)
+                      }
                       className="flex w-full items-center justify-center gap-2 rounded-2xl bg-pine-600 px-5 py-4 text-sm font-extrabold text-white shadow-sm transition hover:bg-pine-700"
                     >
-                      <span>Book a Repair</span>
+                      <span>Browse Workers &amp; Book</span>
                       <ArrowRight className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="md:col-span-3">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/bookings')}
+                      className="flex w-full items-center justify-center gap-2 rounded-2xl border border-[#DFDCD4] bg-white px-4 py-4 text-xs font-extrabold text-ink transition hover:border-pine-600 hover:bg-pine-50/40"
+                    >
+                      <span>My Bookings</span>
                     </button>
                   </div>
                 </div>
@@ -176,18 +172,20 @@ export default function LandingPage({
 
               <div className="mt-5 flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-600">
                 <button
+                  type="button"
                   onClick={() => onNavigate('/how-it-works')}
                   className="inline-flex items-center gap-1.5 text-pine-700 underline decoration-pine-500/40 underline-offset-4 hover:text-pine-800"
                 >
-                  Read Complete System & Rules Guide →
+                  Read Complete System &amp; Rules Guide →
                 </button>
                 {activeBookingsCount > 0 && (
                   <button
-                    onClick={() => onNavigate('/book')}
+                    type="button"
+                    onClick={() => onNavigate('/bookings')}
                     className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 font-bold text-amber-900"
                   >
                     <span className="h-2 w-2 animate-pulse rounded-full bg-amber-600" />
-                    {activeBookingsCount} Live Active Booking(s) — Open Tracker
+                    {activeBookingsCount} Live Active Booking(s) — Open Dashboard
                   </button>
                 )}
               </div>
@@ -281,10 +279,11 @@ export default function LandingPage({
             </p>
           </div>
           <button
-            onClick={() => onNavigate('/book')}
+            type="button"
+            onClick={() => onNavigate('/services')}
             className="inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-xs font-extrabold text-white transition hover:bg-pine-700"
           >
-            <span>Open Full Booking & Live Tracker Page</span>
+            <span>Browse All Services &amp; Workers</span>
             <ArrowRight className="h-4 w-4" />
           </button>
         </div>
@@ -334,10 +333,18 @@ export default function LandingPage({
                     <p className="text-[10px] font-semibold text-pine-700">Fixed Escrow Price</p>
                   </div>
                   <button
-                    onClick={() => onSelectServiceToBook(service)}
+                    type="button"
+                    onClick={() => {
+                      const matchedWorker = workers.find(
+                        (w) => w.tradeRole === service.tradeRole && w.isVerified && w.isOnline
+                      ) || workers.find((w) => w.tradeRole === service.tradeRole);
+                      onNavigate(
+                        `/book/${matchedWorker ? matchedWorker._id : 'any'}?serviceId=${encodeURIComponent(service._id)}`
+                      );
+                    }}
                     className="rounded-full bg-pine-600 px-4 py-2 text-xs font-extrabold text-white transition hover:bg-pine-700"
                   >
-                    Book Now
+                    Book Worker
                   </button>
                 </div>
               </div>
@@ -394,8 +401,9 @@ export default function LandingPage({
                       </div>
                     </div>
                     <button
+                      type="button"
                       onClick={() =>
-                        onNavigate(matchedDept ? matchedDept.path : '/book', { trade: rule.tradeRole })
+                        onNavigate(matchedDept ? matchedDept.path : `/services?trade=${encodeURIComponent(rule.tradeRole)}`)
                       }
                       className={`rounded-full border px-3 py-1 text-[11px] font-bold transition hover:opacity-80 ${meta.badgeClass}`}
                     >
@@ -481,16 +489,18 @@ export default function LandingPage({
 
           <div className="flex flex-wrap gap-3">
             <button
-              onClick={() => onNavigate('/book')}
+              type="button"
+              onClick={() => onNavigate('/services')}
               className="rounded-full bg-pine-500 px-6 py-3 text-xs font-extrabold text-white transition hover:bg-pine-600"
             >
-              Go to Booking Page →
+              Browse Services &amp; Workers →
             </button>
             <button
-              onClick={() => onNavigate('/how-it-works')}
+              type="button"
+              onClick={() => onNavigate('/bookings')}
               className="rounded-full border border-white/20 bg-white/10 px-6 py-3 text-xs font-extrabold text-white transition hover:bg-white/20"
             >
-              Read Technical Blueprint
+              View My Bookings
             </button>
           </div>
         </div>

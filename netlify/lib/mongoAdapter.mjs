@@ -300,14 +300,26 @@ export function sanitizeMongoBooking(rawObj, viewerUser) {
     isLiveSharingStatus &&
     (isOwner || isAssignedTech);
 
+  const resolvedAddress = obj.englishAddress || obj.serviceLocation?.address || '';
+  obj.englishAddress = resolvedAddress;
+
   if (!canSeeLiveLocation) {
     delete obj.userLiveLocation;
-    if (!isOwner && obj.serviceLocation && !isAssignedTech && viewerUser?.role !== 'admin') {
+    if (!isOwner && !isAssignedTech && viewerUser?.role !== 'admin') {
       obj.serviceLocation = {
-        type: 'Point',
-        address: obj.serviceLocation.address,
+        address: resolvedAddress,
+      };
+    } else if (!isActive && isAssignedTech) {
+      obj.serviceLocation = {
+        address: resolvedAddress || 'Customer Address',
+      };
+    } else if (!obj.serviceLocation) {
+      obj.serviceLocation = {
+        address: resolvedAddress,
       };
     }
+  } else if (!obj.serviceLocation) {
+    obj.serviceLocation = { address: resolvedAddress };
   }
 
   return obj;

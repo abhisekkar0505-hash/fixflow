@@ -43,30 +43,41 @@ const bookingSchema = new mongoose.Schema(
     customPhotoUrls: { type: [String], default: [] },
 
     // Booking Location & Real-Time Live Location Sharing
+    englishAddress: { type: String, default: '', trim: true },
     serviceLocation: {
-      type: {
-        type: String,
-        enum: ['Point'],
-        default: 'Point',
-      },
-      // Strict GeoJSON order: [longitude, latitude]
-      coordinates: {
-        type: [Number],
-        required: true,
-      },
-      address: { type: String, required: true },
+      type: new mongoose.Schema(
+        {
+          type: {
+            type: String,
+            enum: ['Point'],
+          },
+          // Strict GeoJSON order: [longitude, latitude] (only populated when source is GPS)
+          coordinates: {
+            type: [Number],
+            default: undefined,
+          },
+          address: { type: String, default: '' },
+        },
+        { _id: false }
+      ),
+      default: undefined,
     },
     userLiveLocation: {
-      type: {
-        type: String,
-        enum: ['Point'],
-        default: 'Point',
-      },
-      coordinates: {
-        type: [Number],
-        default: undefined,
-      },
-      updatedAt: { type: Date, default: null },
+      type: new mongoose.Schema(
+        {
+          type: {
+            type: String,
+            enum: ['Point'],
+          },
+          coordinates: {
+            type: [Number],
+            default: undefined,
+          },
+          updatedAt: { type: Date, default: null },
+        },
+        { _id: false }
+      ),
+      default: undefined,
     },
     liveLocationConsent: { type: Boolean, default: false },
     locationSharingActive: { type: Boolean, default: false },
@@ -137,6 +148,13 @@ const bookingSchema = new mongoose.Schema(
     ratingComment: { type: String, default: '' },
     ratingQuarantined: { type: Boolean, default: false },
     completedAt: { type: Date, default: null },
+    bookingCode: { type: String, default: '' },
+    issueDescription: { type: String, default: '', trim: true },
+    preferredSlot: { type: String, default: '', trim: true },
+    customerPhone: { type: String, default: '', trim: true },
+    locationSource: { type: String, enum: ['gps', 'manual', 'unknown'], default: 'unknown' },
+    cancelledAt: { type: Date, default: null },
+    cancellationReason: { type: String, default: '', trim: true },
     messages: { type: [chatMessageSchema], default: [] },
     timeline: [
       {

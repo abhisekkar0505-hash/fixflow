@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Home, Wrench, MapPin, LocateFixed, ShieldCheck, LogIn } from 'lucide-react';
 import { JAIPUR_NEIGHBORHOODS } from '../api/client';
+import { reverseGeocodeEnglish } from '../utils/locationUtils';
 
 export default function RoleWelcomeModal({
   open,
@@ -26,13 +27,13 @@ export default function RoleWelcomeModal({
     }
     setGpsStatus('Detecting your GPS...');
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
+      async (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(5));
         const lng = Number(pos.coords.longitude.toFixed(5));
         setLiveCoords({ lat, lng });
-        const label = `Live GPS (${lat}, ${lng})`;
-        setLocLabel(label);
-        setGpsStatus(`Detected: ${lat}, ${lng}`);
+        const parsed = await reverseGeocodeEnglish(lat, lng);
+        setLocLabel(parsed.summary);
+        setGpsStatus(`Confirmed: ${parsed.summary}`);
       },
       () => {
         setGpsStatus('GPS permission denied — using selected area.');

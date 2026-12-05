@@ -29,6 +29,7 @@ import {
 import LiveMap from './LiveMap';
 import JobChat from './JobChat';
 import LocationSelectorBar from './LocationSelectorBar';
+import { buildGoogleMapsDirectionsUrl } from '../utils/locationUtils';
 
 export default function WorkerDashboard({
   user,
@@ -56,6 +57,7 @@ export default function WorkerDashboard({
     ['ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING', 'OTP_DISPUTE_HOLD'].includes(b.status)
   );
   const completedJobs = assignedBookings.filter((b) => b.status === 'COMPLETED');
+  const cancelledJobs = assignedBookings.filter((b) => b.status === 'CANCELLED');
 
   async function handleToggleOnline() {
     setTogglingOnline(true);
@@ -464,15 +466,25 @@ export default function WorkerDashboard({
                         )}
                       </div>
                       <span className="text-xs font-bold text-pine-700">
-                        {job.distanceMeters !== undefined
+                        {Number.isFinite(job.distanceMeters)
                           ? `${(job.distanceMeters / 1000).toFixed(1)} km • ~${estimateEtaMins(job.distanceMeters)}m ETA`
-                          : 'Nearby'}
+                          : 'English Address'}
                       </span>
                     </div>
                     <h3 className="mt-2 text-base font-extrabold text-ink">{jobTitle}</h3>
+                    {job.bookingCode && (
+                      <p className="mt-0.5 font-mono text-[11px] font-bold text-slate-500">
+                        {job.bookingCode}{job.preferredSlot ? ` • ${job.preferredSlot}` : ''}
+                      </p>
+                    )}
                     <p className="mt-1 flex items-center gap-1 text-xs text-slate-600">
-                      <MapPin className="h-3.5 w-3.5" /> {job.serviceLocation?.address}
+                      <MapPin className="h-3.5 w-3.5 shrink-0 text-pine-600" /> {job.serviceLocation?.address}
                     </p>
+                    {job.issueDescription && (
+                      <p className="mt-1.5 rounded-xl bg-white/80 px-2.5 py-1.5 text-[11px] text-slate-700">
+                        <strong>Issue:</strong> {job.issueDescription}
+                      </p>
+                    )}
                     <p className="mt-1 text-xs text-slate-500">
                       Customer: <strong>{job.homeownerId?.name}</strong> • Escrow Value:{' '}
                       <strong className="text-ink">₹{job.totalAmount}</strong>
@@ -578,10 +590,31 @@ export default function WorkerDashboard({
                 <h2 className="mt-2 text-xl font-extrabold text-ink">
                   {booking.isCustom ? booking.customTitle : booking.serviceId?.title || 'Service Booking'}
                 </h2>
+                {booking.bookingCode && (
+                  <p className="mt-0.5 font-mono text-[11px] font-bold text-slate-500">
+                    {booking.bookingCode}{booking.preferredSlot ? ` • ${booking.preferredSlot}` : ''}
+                  </p>
+                )}
                 <p className="text-xs text-slate-600">
-                  Customer: <strong>{booking.homeownerId?.name}</strong> ({booking.homeownerId?.phone}) •{' '}
+                  Customer: <strong>{booking.homeownerId?.name}</strong> ({booking.customerPhone || booking.homeownerId?.phone}) •{' '}
                   {booking.serviceLocation?.address}
                 </p>
+                {booking.issueDescription && (
+                  <p className="mt-1 text-xs text-slate-700">
+                    <strong>Issue Details:</strong> {booking.issueDescription}
+                  </p>
+                )}
+                {buildGoogleMapsDirectionsUrl(booking) && (
+                  <a
+                    href={buildGoogleMapsDirectionsUrl(booking)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-pine-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-pine-700"
+                  >
+                    <Navigation className="h-3.5 w-3.5" />
+                    <span>Navigate (Google Maps)</span>
+                  </a>
+                )}
               </div>
               <div className="rounded-2xl bg-[#FAF9F6] px-4 py-2.5 text-right border border-[#ECE9E1]">
                 <p className="text-[11px] font-semibold text-slate-500">Escrow Job Value</p>
@@ -963,23 +996,29 @@ export default function WorkerDashboard({
               <div className="space-y-4 lg:col-span-6">
                 <LiveMap
                   homeCoords={
-                    booking.locationSharingActive && booking.liveLocationConsent
-                      ? booking.userLiveLocation?.coordinates || null
+                    booking.locationSource !== 'manual' &&
+                    booking.locationSharingActive &&
+                    booking.liveLocationConsent
+                      ? booking.userLiveLocation?.coordinates || booking.serviceLocation?.coordinates || null
                       : null
                   }
                   techCoords={user.location?.coordinates}
                   homeLabel={booking.serviceLocation?.address}
                   techLabel={`${user.name} (You)`}
                   locationSharingActive={Boolean(
-                    booking.locationSharingActive &&
+                    booking.locationSource !== 'manual' &&
+                      booking.locationSharingActive &&
                       booking.liveLocationConsent &&
-                      booking.userLiveLocation?.coordinates?.length === 2
+                      (booking.userLiveLocation?.coordinates?.length === 2 ||
+                        booking.serviceLocation?.coordinates?.length === 2)
                   )}
                   userLiveUpdatedAt={booking.userLiveLocation?.updatedAt}
                   showNavigateButton={Boolean(
-                    booking.locationSharingActive &&
+                    booking.locationSource !== 'manual' &&
+                      booking.locationSharingActive &&
                       booking.liveLocationConsent &&
-                      booking.userLiveLocation?.coordinates?.length === 2
+                      (booking.userLiveLocation?.coordinates?.length === 2 ||
+                        booking.serviceLocation?.coordinates?.length === 2)
                   )}
                   heightClass="h-56"
                 />
@@ -1021,6 +1060,41 @@ export default function WorkerDashboard({
                     </p>
                   )}
                 </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Cancelled Customer Bookings */}
+      {cancelledJobs.length > 0 && (
+        <section className="rounded-3xl border border-rose-200 bg-white p-6 shadow-sm">
+          <h2 className="text-lg font-extrabold text-rose-900">
+            Cancelled Bookings ({cancelledJobs.length})
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Cancelled by customers — live location tracking and dispatch stopped automatically.
+          </p>
+          <div className="mt-3 divide-y divide-[#F0EEE8]">
+            {cancelledJobs.map((b) => (
+              <div key={b._id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs">
+                <div>
+                  <p className="font-bold text-ink">
+                    {b.bookingCode ? `${b.bookingCode} • ` : ''}
+                    {b.isCustom ? b.customTitle : b.serviceId?.title || 'Service Booking'}
+                  </p>
+                  <p className="text-slate-500">
+                    Customer: {b.homeownerId?.name} • {b.serviceLocation?.address}
+                  </p>
+                  {b.cancellationReason && (
+                    <p className="mt-0.5 text-[11px] font-semibold text-rose-700">
+                      Reason: {b.cancellationReason}
+                    </p>
+                  )}
+                </div>
+                <span className="rounded-full bg-rose-100 px-3 py-1 text-[11px] font-extrabold text-rose-800">
+                  Cancelled
+                </span>
               </div>
             ))}
           </div>

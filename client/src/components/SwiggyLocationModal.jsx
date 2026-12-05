@@ -9,39 +9,42 @@ import {
   AlertTriangle,
   Navigation,
 } from 'lucide-react';
-import { apiRequest, JAIPUR_NEIGHBORHOODS, emitCrossTabSync } from '../api/client';
+import { apiRequest, emitCrossTabSync } from '../api/client';
+import { formatEnglishNominatimAddress, reverseGeocodeEnglish } from '../utils/locationUtils';
 
-function formatNominatimParts(data) {
-  const addr = data?.address || {};
-  const street = [addr.house_number, addr.road, addr.pedestrian].filter(Boolean).join(' ') || '';
-  const locality =
-    addr.neighbourhood ||
-    addr.suburb ||
-    addr.residential ||
-    addr.quarter ||
-    addr.village ||
-    addr.town ||
-    '';
-  const city = addr.city || addr.state_district || addr.county || addr.state || 'Jaipur';
-  const pincode = addr.postcode || '';
-  const summary =
-    [street, locality, city, pincode].filter(Boolean).join(', ') ||
-    data?.display_name?.split(',').slice(0, 3).join(',').trim() ||
-    'Selected Location';
-  return { street, locality, city, pincode, summary };
-}
-
-export default function SwiggyLocationModal({ open, user, onClose, onUserUpdated, notify }) {
-  const initialLat = user?.location?.coordinates?.[1] ?? 26.8549;
-  const initialLng = user?.location?.coordinates?.[0] ?? 75.824;
+export default function SwiggyLocationModal({
+  open,
+  user,
+  userLocation = null,
+  onClose,
+  onUserUpdated,
+  onUserLocationChanged,
+  notify,
+}) {
+  const hasUserLocCoords =
+    Number.isFinite(Number(userLocation?.lat)) && Number.isFinite(Number(userLocation?.lng));
+  const hasAccountCoords =
+    Array.isArray(user?.location?.coordinates) && user.location.coordinates.length === 2;
+  const initialLat = hasUserLocCoords
+    ? Number(userLocation.lat)
+    : hasAccountCoords && user?.role === 'technician'
+    ? user.location.coordinates[1]
+    : 20.5937;
+  const initialLng = hasUserLocCoords
+    ? Number(userLocation.lng)
+    : hasAccountCoords && user?.role === 'technician'
+    ? user.location.coordinates[0]
+    : 78.9629;
 
   const [coords, setCoords] = useState({ lat: initialLat, lng: initialLng });
+  const [hasCapturedPin, setHasCapturedPin] = useState(Boolean(userLocation || user?.role === 'technician'));
+  const [locationSource, setLocationSource] = useState(userLocation?.source || 'manual');
   const [addressParts, setAddressParts] = useState({
     street: '',
     locality: '',
-    city: 'Jaipur',
+    city: '',
     pincode: '',
-    summary: user?.addressLabel || 'B-42, Malviya Nagar, Jaipur',
+    summary: userLocation?.englishAddress || '',
   });
   const [searchQuery, setSearchQuery] = useState('');
   const [suggestions, setSuggestions] = useState([]);
@@ -57,38 +60,33 @@ export default function SwiggyLocationModal({ open, user, onClose, onUserUpdated
 
   useEffect(() => {
     if (!open) return;
-    const lat = user?.location?.coordinates?.[1] ?? 26.8549;
-    const lng = user?.location?.coordinates?.[0] ?? 75.824;
+    const lat = Number.isFinite(Number(userLocation?.lat))
+      ? Number(userLocation.lat)
+      : user?.role === 'technician' && user?.location?.coordinates?.[1]
+      ? user.location.coordinates[1]
+      : 20.5937;
+    const lng = Number.isFinite(Number(userLocation?.lng))
+      ? Number(userLocation.lng)
+      : user?.role === 'technician' && user?.location?.coordinates?.[0]
+      ? user.location.coordinates[0]
+      : 78.9629;
     setCoords({ lat, lng });
+    setHasCapturedPin(Boolean(userLocation?.lat && userLocation?.lng) || user?.role === 'technician');
+    setLocationSource(userLocation?.source || 'manual');
     setAddressParts((prev) => ({
       ...prev,
-      summary: user?.addressLabel || prev.summary,
+      summary: userLocation?.englishAddress || '',
     }));
     setGpsError('');
-  }, [open, user?.location?.coordinates?.[0], user?.location?.coordinates?.[1], user?.addressLabel]);
+  }, [open, userLocation, user?.role, user?.location?.coordinates?.[0], user?.location?.coordinates?.[1]]);
 
   async function reverseGeocode(lat, lng) {
     setReversing(true);
     try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&addressdetails=1`,
-        { headers: { Accept: 'application/json' } }
-      );
-      if (res.ok) {
-        const data = await res.json();
-        const parts = formatNominatimParts(data);
-        setAddressParts(parts);
-      } else {
-        setAddressParts((prev) => ({
-          ...prev,
-          summary: `Pinned (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
-        }));
-      }
-    } catch {
-      setAddressParts((prev) => ({
-        ...prev,
-        summary: `Pinned (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
-      }));
+      const parts = await reverseGeocodeEnglish(lat, lng);
+      setAddressParts(parts);
+      setHasCapturedPin(true);
+      setLocationSource('gps');
     } finally {
       setReversing(false);
     }
@@ -167,8 +165,8 @@ export default function SwiggyLocationModal({ open, user, onClose, onUserUpdated
       setSearching(true);
       try {
         const res = await fetch(
-          `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=5&q=${encodeURIComponent(q)}`,
-          { headers: { Accept: 'application/json' } }
+          `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&accept-language=en&limit=5&q=${encodeURIComponent(q)}`,
+          { headers: { Accept: 'application/json', 'Accept-Language': 'en' } }
         );
         if (res.ok) {
           const list = await res.json();
@@ -204,10 +202,10 @@ export default function SwiggyLocationModal({ open, user, onClose, onUserUpdated
         setDetecting(false);
         if (err.code === 1) {
           setGpsError(
-            'Location permission denied. FixFlow will never track you secretly — drag the map pin, search an address, or pick a quick area below.'
+            'Location permission denied. Turn on your device Location/GPS and allow location permission in browser settings, then click Detect Current Location again — or type/search your English address below.'
           );
         } else {
-          setGpsError(`GPS signal unavailable (${err.message}). Drag pin or search manually.`);
+          setGpsError('Device Location/GPS signal unavailable. Turn on GPS and retry, or enter your English address below.');
         }
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
@@ -217,39 +215,45 @@ export default function SwiggyLocationModal({ open, user, onClose, onUserUpdated
   function handlePickSuggestion(item) {
     const nextLat = Number(Number(item.lat).toFixed(5));
     const nextLng = Number(Number(item.lon).toFixed(5));
-    const parts = formatNominatimParts(item);
+    const parts = formatEnglishNominatimAddress(item);
     setCoords({ lat: nextLat, lng: nextLng });
+    setHasCapturedPin(true);
+    setLocationSource('gps');
     setAddressParts(parts);
     setSuggestions([]);
     setSearchQuery('');
   }
 
-  function handlePickFallback(preset) {
-    setCoords({ lat: preset.lat, lng: preset.lng });
-    setAddressParts({
-      street: preset.label.split(',')[0] || '',
-      locality: preset.label.split(',')[1]?.trim() || '',
-      city: 'Jaipur',
-      pincode: '302017',
-      summary: preset.label,
-    });
-    setGpsError('');
-  }
-
   async function handleConfirmLocation() {
+    const englishAddress = String(addressParts.summary || '').trim();
+    if (englishAddress.length < 4) {
+      setGpsError('Please share your current GPS location or enter a valid English street address.');
+      return;
+    }
     setSaving(true);
     try {
-      const res = await apiRequest('/api/auth/location', {
-        method: 'PATCH',
-        body: {
-          lat: coords.lat,
-          lng: coords.lng,
-          addressLabel: addressParts.summary,
-        },
-      });
-      onUserUpdated?.(res.user);
-      emitCrossTabSync('LOCATION_UPDATED', res.user);
-      notify?.(`Location confirmed: ${addressParts.summary}`);
+      const nextLoc = {
+        englishAddress,
+        lat: hasCapturedPin ? coords.lat : null,
+        lng: hasCapturedPin ? coords.lng : null,
+        source: hasCapturedPin && locationSource === 'gps' ? 'gps' : 'manual',
+      };
+      onUserLocationChanged?.(nextLoc);
+      if (user && hasCapturedPin) {
+        const res = await apiRequest('/api/auth/location', {
+          method: 'PATCH',
+          body: {
+            lat: coords.lat,
+            lng: coords.lng,
+            addressLabel: englishAddress,
+          },
+        });
+        onUserUpdated?.(res.user);
+        emitCrossTabSync('LOCATION_UPDATED', res.user);
+      } else {
+        emitCrossTabSync('LOCATION_UPDATED', nextLoc);
+      }
+      notify?.(`You have shared your current location: ${englishAddress}`);
       onClose?.();
     } catch (err) {
       notify?.(err.message, 'error');
@@ -338,10 +342,8 @@ export default function SwiggyLocationModal({ open, user, onClose, onUserUpdated
           <div className="overflow-hidden rounded-2xl border border-[#DFDCD4]">
             <div ref={mapContainerRef} className="h-56 w-full sm:h-64" />
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#ECE9E1] bg-[#FAF9F6] px-3.5 py-2 text-[11px] text-slate-600">
-              <span>Tip: Drag the green pin or tap anywhere on the map to adjust doorstep accuracy.</span>
-              <span className="font-mono text-[10px] text-slate-400">
-                {coords.lat.toFixed(4)}, {coords.lng.toFixed(4)}
-              </span>
+              <span>Tip: Drag the green pin or tap anywhere on the map to update your English street address.</span>
+              <span className="font-semibold text-pine-700">English Address Only</span>
             </div>
           </div>
 
@@ -349,9 +351,9 @@ export default function SwiggyLocationModal({ open, user, onClose, onUserUpdated
           <div className="rounded-2xl border border-[#E5E2DA] bg-[#FAF9F6] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1 text-xs font-extrabold text-pine-800">
-                <CheckCircle2 className="h-3.5 w-3.5" /> Detected / Selected Address
+                <CheckCircle2 className="h-3.5 w-3.5" /> English Service Address
               </span>
-              {reversing && <span className="text-[11px] text-slate-500">Fetching address...</span>}
+              {reversing && <span className="text-[11px] text-slate-500">Fetching English address...</span>}
             </div>
 
             <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
@@ -361,11 +363,11 @@ export default function SwiggyLocationModal({ open, user, onClose, onUserUpdated
               </div>
               <div className="rounded-lg bg-white p-2 border border-[#ECE9E1]">
                 <span className="block text-[10px] font-bold uppercase text-slate-400">Locality</span>
-                <span className="font-semibold text-ink">{addressParts.locality || 'Jaipur Sector'}</span>
+                <span className="font-semibold text-ink">{addressParts.locality || '—'}</span>
               </div>
               <div className="rounded-lg bg-white p-2 border border-[#ECE9E1]">
                 <span className="block text-[10px] font-bold uppercase text-slate-400">City</span>
-                <span className="font-semibold text-ink">{addressParts.city || 'Jaipur'}</span>
+                <span className="font-semibold text-ink">{addressParts.city || '—'}</span>
               </div>
               <div className="rounded-lg bg-white p-2 border border-[#ECE9E1]">
                 <span className="block text-[10px] font-bold uppercase text-slate-400">Pincode</span>
@@ -377,28 +379,9 @@ export default function SwiggyLocationModal({ open, user, onClose, onUserUpdated
               type="text"
               value={addressParts.summary}
               onChange={(e) => setAddressParts((prev) => ({ ...prev, summary: e.target.value }))}
-              placeholder="Confirm complete doorstep address..."
+              placeholder="Or type your full street, area & city in English..."
               className="w-full rounded-xl border border-[#DFDCD4] bg-white px-3 py-2 text-xs font-semibold text-ink"
             />
-          </div>
-
-          {/* Quick Fallback Presets */}
-          <div>
-            <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Quick-Select Fallback Neighborhoods
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {JAIPUR_NEIGHBORHOODS.map((n) => (
-                <button
-                  key={n.label}
-                  type="button"
-                  onClick={() => handlePickFallback(n)}
-                  className="rounded-full border border-[#DFDCD4] bg-white px-3 py-1 text-[11px] font-semibold text-slate-700 hover:border-pine-500 hover:text-pine-700"
-                >
-                  {n.label.replace(', Jaipur', '')}
-                </button>
-              ))}
-            </div>
           </div>
 
           <button

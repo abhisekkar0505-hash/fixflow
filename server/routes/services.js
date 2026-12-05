@@ -1,5 +1,6 @@
 const express = require('express');
 const ServiceCatalog = require('../models/ServiceCatalog');
+const User = require('../models/User');
 
 const router = express.Router();
 
@@ -85,7 +86,10 @@ router.get('/', async (req, res) => {
       seen.add(k);
       return true;
     });
-    return res.json({ services, tradeRules: TRADE_RULES, extraWorkCatalog: EXTRA_WORK_CATALOG });
+    const workers = await User.find({ role: 'technician' })
+      .select('name tradeRole ratingAverage completedJobsCount addressLabel isVerified isOnline')
+      .sort({ isVerified: -1, ratingAverage: -1 });
+    return res.json({ services, tradeRules: TRADE_RULES, extraWorkCatalog: EXTRA_WORK_CATALOG, workers });
   } catch (err) {
     return res.status(500).json({ message: 'Failed to load service catalog' });
   }

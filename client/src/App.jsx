@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { CheckCircle2, AlertCircle, Info } from 'lucide-react';
 import {
@@ -7,7 +8,14 @@ import {
   setStoredToken,
   DEPARTMENTS_CATALOG,
   subscribeCrossTabSync,
+  emitCrossTabSync,
 } from './api/client';
+import {
+  loadSavedUserLocation,
+  saveUserLocationToStorage,
+  loadStoredBookings,
+  saveStoredBookings,
+} from './utils/locationUtils';
 import TeacherDemoBar from './components/TeacherDemoBar';
 import SiteNavbar from './components/SiteNavbar';
 import MobileBottomNav from './components/MobileBottomNav';
@@ -20,45 +28,35 @@ import BookingScopeModal from './components/BookingScopeModal';
 import BlueprintModal from './components/BlueprintModal';
 import AuthModal from './components/AuthModal';
 import RoleWelcomeModal from './components/RoleWelcomeModal';
-import HomeownerPortal from './components/HomeownerPortal';
 import WorkerDashboard from './components/WorkerDashboard';
 import AdminDashboard from './components/AdminDashboard';
-
 import CustomProblemPage from './components/CustomProblemPage';
 import BookingHistoryPage from './components/BookingHistoryPage';
+import ServicesPage from './pages/ServicesPage';
+import BookWorkerPage from './pages/BookWorkerPage';
+import MyBookingsPage from './pages/MyBookingsPage';
 
-const VALID_PATHS = [
-  '/',
-  '/bookings',
-  '/book',
-  '/custom-problem',
-  '/history',
-  '/how-it-works',
-  '/worker',
-  '/admin',
-  '/about',
-];
-
-function normalizePath(pathname) {
-  if (VALID_PATHS.includes(pathname)) return pathname;
-  if (pathname.startsWith('/departments/')) {
-    const slug = pathname.slice('/departments/'.length);
-    if (DEPARTMENTS_CATALOG.some((d) => d.slug === slug)) return pathname;
-  }
-  return '/';
+function DepartmentRouteWrapper(props) {
+  const { slug } = useParams();
+  return <DepartmentPage slug={slug} {...props} />;
 }
 
 export default function App() {
-  const [currentPath, setCurrentPath] = useState(() => normalizePath(window.location.pathname));
-  const [bookInitialTrade, setBookInitialTrade] = useState('ALL');
-  const [bookingModalService, setBookingModalService] = useState(null);
+  const location = useLocation();
+  const routerNavigate = useNavigate();
+  const currentPath = location.pathname;
 
+  const [bookingModalService, setBookingModalService] = useState(null);
   const [user, setUser] = useState(null);
+  // Strictly null until user explicitly shares or enters an address
+  const [userLocation, setUserLocation] = useState(() => loadSavedUserLocation());
   const [services, setServices] = useState([]);
+  const [workers, setWorkers] = useState([]);
   const [tradeRules, setTradeRules] = useState([]);
   const [extraWorkCatalog, setExtraWorkCatalog] = useState({});
   const [customPrefill, setCustomPrefill] = useState(null);
-  const [bookings, setBookings] = useState([]);
+  // Lazy initializer avoids wiping persisted localStorage bookings on mount
+  const [bookings, setBookings] = useState(() => loadStoredBookings());
   const [availableJobs, setAvailableJobs] = useState([]);
   const [assignedBookings, setAssignedBookings] = useState([]);
   const [adminOverview, setAdminOverview] = useState(null);
@@ -70,33 +68,28 @@ export default function App() {
   const [locationModalOpen, setLocationModalOpen] = useState(false);
   const [authDefaultMode, setAuthDefaultMode] = useState('login');
   const [authDefaultRole, setAuthDefaultRole] = useState('homeowner');
-  const [roleGateOpen, setRoleGateOpen] = useState(() => !sessionStorage.getItem('fixflow_role_chosen'));
+  // Never show blocking welcome/role/location popups on initial page entry
+  const [roleGateOpen, setRoleGateOpen] = useState(false);
   const [socketConnected, setSocketConnected] = useState(false);
   const [toasts, setToasts] = useState([]);
 
   const socketRef = useRef(null);
   const userRef = useRef(null);
   userRef.current = user;
+  const currentPathRef = useRef(currentPath);
+  currentPathRef.current = currentPath;
 
-  const navigate = useCallback((toPath, options = {}) => {
-    const clean = normalizePath(toPath);
-    if (options.trade) {
-      setBookInitialTrade(options.trade);
-    }
-    if (window.location.pathname !== clean) {
-      window.history.pushState({}, '', clean);
-    }
-    setCurrentPath(clean);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
-
-  useEffect(() => {
-    const onPop = () => {
-      setCurrentPath(normalizePath(window.location.pathname));
-    };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
+  const navigate = useCallback(
+    (toPath) => {
+      if (toPath === '/book') {
+        routerNavigate('/services');
+      } else {
+        routerNavigate(toPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [routerNavigate]
+  );
 
   const notify = useCallback((message, type = 'success') => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -106,9 +99,15 @@ export default function App() {
     }, 4800);
   }, []);
 
+  const handleUserLocationChanged = useCallback((nextLoc) => {
+    setUserLocation(nextLoc);
+    saveUserLocationToStorage(nextLoc);
+  }, []);
+
   const loadServices = useCallback(async () => {
     const res = await apiRequest('/api/services');
     setServices(res.services || []);
+    setWorkers(res.workers || []);
     setTradeRules(res.tradeRules || []);
     setExtraWorkCatalog(res.extraWorkCatalog || {});
   }, []);
@@ -119,7 +118,9 @@ export default function App() {
 
     if (targetUser.role === 'homeowner') {
       const res = await apiRequest('/api/bookings');
-      setBookings(res.bookings || []);
+      const nextBookings = Array.isArray(res.bookings) ? res.bookings : [];
+      setBookings(nextBookings);
+      saveStoredBookings(nextBookings);
     } else if (targetUser.role === 'technician') {
       const res = await apiRequest('/api/bookings');
       setAssignedBookings(res.assignedBookings || []);
@@ -138,15 +139,21 @@ export default function App() {
       await refreshRoleData(nextUser);
 
       if (routeForRole) {
-        if (nextUser.role === 'technician') navigate('/worker');
+        if (nextUser.role === 'technician') navigate('/worker-portal');
         else if (nextUser.role === 'admin') navigate('/admin');
-        else if (currentPath === '/worker' || currentPath === '/admin') navigate('/book');
+        else if (
+          currentPathRef.current === '/worker-portal' ||
+          currentPathRef.current === '/worker' ||
+          currentPathRef.current === '/admin'
+        ) {
+          navigate('/bookings');
+        }
       }
     },
-    [refreshRoleData, navigate, currentPath]
+    [refreshRoleData, navigate]
   );
 
-  // Initial load: restore session or auto-start with Homeowner (Pro)
+  // Initial load: restore session cleanly with zero geolocation calls and zero startup popups
   useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
@@ -212,7 +219,7 @@ export default function App() {
         } catch {
           // ignore transient poll failures
         }
-      }, 2500);
+      }, 3000);
     };
 
     const socket = io({
@@ -225,11 +232,13 @@ export default function App() {
 
     socket.on('user_location_update', (payload) => {
       if (!payload?.bookingId || !payload?.userLiveLocation) return;
-      setBookings((prev) =>
-        prev.map((b) =>
+      setBookings((prev) => {
+        const next = prev.map((b) =>
           b._id === payload.bookingId ? { ...b, userLiveLocation: payload.userLiveLocation } : b
-        )
-      );
+        );
+        saveStoredBookings(next);
+        return next;
+      });
       setAssignedBookings((prev) =>
         prev.map((b) =>
           b._id === payload.bookingId ? { ...b, userLiveLocation: payload.userLiveLocation } : b
@@ -250,8 +259,11 @@ export default function App() {
       if (cur.role === 'homeowner') {
         setBookings((prev) => {
           const exists = prev.some((b) => b._id === updatedBooking._id);
-          if (exists) return prev.map((b) => (b._id === updatedBooking._id ? updatedBooking : b));
-          return [updatedBooking, ...prev];
+          const next = exists
+            ? prev.map((b) => (b._id === updatedBooking._id ? updatedBooking : b))
+            : [updatedBooking, ...prev];
+          saveStoredBookings(next);
+          return next;
         });
       } else if (cur.role === 'technician') {
         setAssignedBookings((prev) => {
@@ -369,15 +381,83 @@ export default function App() {
       });
       await applySession(res, { routeForRole: !stayOnPage });
       if (!stayOnPage && res.user.role === 'homeowner') {
-        navigate('/book');
+        navigate('/bookings');
       }
       notify(`Switched view to ${res.user.name} (${res.user.role})`);
+      return res.user;
     } catch (err) {
       notify(err.message, 'error');
+      return null;
     } finally {
       setSwitchingEmail('');
     }
   }
+
+  const ensureHomeownerSession = useCallback(async () => {
+    if (userRef.current?.role === 'homeowner') return userRef.current;
+    const res = await apiRequest('/api/demo/quick-login', {
+      method: 'POST',
+      body: { email: 'homeowner@fixflow.in' },
+    });
+    setStoredToken(res.token);
+    setUser(res.user);
+    userRef.current = res.user;
+    return res.user;
+  }, []);
+
+  const handleBookingCreated = useCallback((newBooking) => {
+    setBookings((prev) => {
+      const filtered = prev.filter(
+        (b) =>
+          b._id !== newBooking._id &&
+          (!newBooking.bookingCode || b.bookingCode !== newBooking.bookingCode)
+      );
+      const next = [newBooking, ...filtered];
+      saveStoredBookings(next);
+      return next;
+    });
+  }, []);
+
+  const handleCancelBooking = useCallback(async (targetBooking, reason) => {
+    const cleanReason = String(reason || 'Cancelled by customer').trim();
+    let updatedFromServer = null;
+    if (targetBooking?._id) {
+      const res = await apiRequest(`/api/bookings/${targetBooking._id}/cancel`, {
+        method: 'PATCH',
+        body: { reason: cleanReason },
+      });
+      updatedFromServer = res.booking;
+    }
+
+    const cancelledAt = updatedFromServer?.cancelledAt || new Date().toISOString();
+    setBookings((prev) => {
+      const next = prev.map((b) => {
+        const isMatch =
+          (targetBooking._id && b._id === targetBooking._id) ||
+          (targetBooking.bookingCode && b.bookingCode === targetBooking.bookingCode);
+        if (!isMatch) return b;
+        return updatedFromServer
+          ? { ...b, ...updatedFromServer }
+          : {
+              ...b,
+              status: 'CANCELLED',
+              paymentStatus: 'REFUNDED',
+              cancelledAt,
+              cancellationReason: cleanReason,
+              liveLocationConsent: false,
+              locationSharingActive: false,
+              otpPlainForOwner: null,
+            };
+      });
+      saveStoredBookings(next);
+      return next;
+    });
+
+    emitCrossTabSync('BOOKING_CANCELLED', {
+      bookingId: targetBooking._id,
+      bookingCode: targetBooking.bookingCode,
+    });
+  }, []);
 
   async function handleResetDemo() {
     setResetting(true);
@@ -394,7 +474,7 @@ export default function App() {
       );
       await loadServices();
       await applySession(res);
-      notify('Jaipur demo data cleanly reset!');
+      notify('Demo catalog and sample accounts reset!');
     } catch (err) {
       notify(err.message, 'error');
     } finally {
@@ -434,6 +514,9 @@ export default function App() {
   // Cross-tab instant synchronization via localStorage 'storage' event + BroadcastChannel
   useEffect(() => {
     return subscribeCrossTabSync((event) => {
+      if (event?.type === 'LOCATION_UPDATED' && event?.payload?.englishAddress) {
+        setUserLocation(event.payload);
+      }
       const cur = userRef.current;
       if (!cur) return;
       if (event?.type === 'LOCATION_UPDATED' && event?.payload?._id === cur._id) {
@@ -450,6 +533,7 @@ export default function App() {
       ? bookings
           .filter(
             (b) =>
+              b.locationSource === 'gps' &&
               b.locationSharingActive &&
               b.liveLocationConsent &&
               ['ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING'].includes(b.status)
@@ -498,19 +582,10 @@ export default function App() {
       navigate('/custom-problem');
       return;
     }
-    const targetId = booking.serviceId?._id || booking.serviceId;
-    const matched =
-      services.find((s) => s._id === targetId) ||
-      services.find((s) => s.title === booking.serviceId?.title) ||
-      services.find((s) => s.tradeRole === booking.tradeRole);
-    if (matched) {
-      setBookingModalService(matched);
-    } else {
-      navigate('/book');
-    }
+    navigate('/services');
   }
 
-  function renderMainContent() {
+  function renderMainRoutes() {
     if (loading || !user) {
       return (
         <div className="flex min-h-[60vh] items-center justify-center">
@@ -522,125 +597,47 @@ export default function App() {
       );
     }
 
-    if (currentPath === '/') {
-      return (
-        <LandingPage
-          user={user}
-          services={services}
-          tradeRules={tradeRules}
-          activeBookingsCount={activeBookingsCount}
-          onNavigate={navigate}
-          onSelectServiceToBook={(svc) => setBookingModalService(svc)}
-        />
-      );
-    }
-
-    if (currentPath === '/how-it-works') {
-      return <HowItWorksPage tradeRules={tradeRules} onNavigate={navigate} />;
-    }
-
-    if (currentPath === '/custom-problem') {
-      return (
-        <div className="px-4 py-6">
-          <CustomProblemPage
-            user={user}
-            extraWorkCatalog={extraWorkCatalog}
-            initialPrefill={customPrefill}
-            onBooked={async () => {
-              setCustomPrefill(null);
-              await refreshRoleData(user);
-            }}
-            onRequireHomeowner={() => handleQuickSwitch('homeowner@fixflow.in', { stayOnPage: true })}
-            notify={notify}
-            navigate={navigate}
-          />
-        </div>
-      );
-    }
-
-    if (currentPath === '/history') {
-      return (
-        <div className="px-4 py-6">
-          <BookingHistoryPage
-            user={user}
-            bookings={bookings}
-            onRefresh={() => refreshRoleData(user)}
-            onBookAgain={handleBookAgain}
-            onOpenActiveTracker={() => navigate('/book')}
-            notify={notify}
-            navigate={navigate}
-          />
-        </div>
-      );
-    }
-
-    if (currentPath.startsWith('/departments/')) {
-      const slug = currentPath.slice('/departments/'.length);
-      return (
-        <DepartmentPage
-          slug={slug}
-          user={user}
-          services={services}
-          tradeRules={tradeRules}
-          bookings={bookings}
-          onSelectServiceToBook={(svc) => setBookingModalService(svc)}
-          onOpenLocationModal={() => setLocationModalOpen(true)}
-          onNavigate={navigate}
-        />
-      );
-    }
-
-    if (currentPath === '/about') {
-      return <AboutPage onNavigate={navigate} />;
-    }
-
-    if (currentPath === '/book' || currentPath === '/bookings') {
-      return (
-        <HomeownerPortal
-          user={user}
-          services={services}
-          tradeRules={tradeRules}
-          bookings={bookings}
-          initialTrade={bookInitialTrade}
-          onSelectServiceToBook={(svc) => setBookingModalService(svc)}
-          onBookAgain={handleBookAgain}
-          onSwitchToHomeowner={() => handleQuickSwitch('homeowner@fixflow.in')}
-          onUserUpdated={(u) => setUser(u)}
-          onBookingsRefresh={() => refreshRoleData(user)}
-          notify={notify}
-          navigate={navigate}
-        />
-      );
-    }
-
-    if (currentPath === '/worker') {
-      if (user.role !== 'technician') {
-        return (
-          <div className="mx-auto max-w-2xl px-4 py-12 text-center">
-            <div className="rounded-3xl border border-[#E5E2DA] bg-white p-8 shadow-sm">
-              <h2 className="text-xl font-extrabold text-ink">Worker Field Portal</h2>
-              <p className="mt-2 text-sm text-slate-600">
-                Switch to a specialist worker account to test Geo-Radar alerts, Doorstep GPS arrival, Before/After photos, and Spare Part requests.
-              </p>
-              <div className="mt-5 flex flex-wrap justify-center gap-2">
-                <button
-                  onClick={() => handleQuickSwitch('plumber@fixflow.in')}
-                  className="rounded-full bg-pine-600 px-5 py-2.5 text-xs font-extrabold text-white"
-                >
-                  Open as Plumber
-                </button>
-                <button
-                  onClick={() => handleQuickSwitch('electrician@fixflow.in')}
-                  className="rounded-full bg-ink px-5 py-2.5 text-xs font-extrabold text-white"
-                >
-                  Open as Electrician
-                </button>
-              </div>
+    const workerPortalNode =
+      user.role !== 'technician' ? (
+        <div className="mx-auto max-w-2xl px-4 py-12 text-center">
+          <div className="rounded-3xl border border-[#E5E2DA] bg-white p-8 shadow-sm">
+            <h2 className="text-xl font-extrabold text-ink">Worker Portal</h2>
+            <p className="mt-2 text-sm text-slate-600">
+              Switch to a specialist worker account to view assigned customer bookings, English addresses, Google Maps navigation links, Start OTP verification, and payment settlement.
+            </p>
+            <div className="mt-5 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleQuickSwitch('plumber@fixflow.in')}
+                className="rounded-full bg-pine-600 px-5 py-2.5 text-xs font-extrabold text-white"
+              >
+                Open as Plumber
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickSwitch('electrician@fixflow.in')}
+                className="rounded-full bg-ink px-5 py-2.5 text-xs font-extrabold text-white"
+              >
+                Open as Electrician
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickSwitch('appliance@fixflow.in')}
+                className="rounded-full border border-[#DFDCD4] bg-[#FAF9F6] px-5 py-2.5 text-xs font-extrabold text-ink"
+              >
+                AC &amp; Appliance
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickSwitch('cleaning@fixflow.in')}
+                className="rounded-full border border-[#DFDCD4] bg-[#FAF9F6] px-5 py-2.5 text-xs font-extrabold text-ink"
+              >
+                Deep Cleaning
+              </button>
             </div>
           </div>
-        );
-      }
-      return (
+        </div>
+      ) : (
         <WorkerDashboard
           user={user}
           availableJobs={availableJobs}
@@ -650,37 +647,148 @@ export default function App() {
           notify={notify}
         />
       );
-    }
 
-    if (currentPath === '/admin') {
-      if (user.role !== 'admin') {
-        return (
-          <div className="mx-auto max-w-2xl px-4 py-12 text-center">
-            <div className="rounded-3xl border border-[#E5E2DA] bg-white p-8 shadow-sm">
-              <h2 className="text-xl font-extrabold text-ink">Manager Control Center</h2>
-              <p className="mt-2 text-sm text-slate-600">
-                Switch to the Admin Evaluator account to approve Worker KYC and audit Secret Code disputes.
-              </p>
-              <button
-                onClick={() => handleQuickSwitch('admin@fixflow.in')}
-                className="mt-5 rounded-full bg-ink px-6 py-2.5 text-xs font-extrabold text-white"
-              >
-                Switch to Admin Evaluator
-              </button>
-            </div>
-          </div>
-        );
-      }
-      return (
-        <AdminDashboard
-          overview={adminOverview}
-          onRefreshOverview={() => refreshRoleData(user)}
-          notify={notify}
+    return (
+      <Routes>
+        <Route
+          path="/"
+          element={
+            <LandingPage
+              user={user}
+              services={services}
+              workers={workers}
+              tradeRules={tradeRules}
+              activeBookingsCount={activeBookingsCount}
+              onNavigate={navigate}
+            />
+          }
         />
-      );
-    }
-
-    return null;
+        <Route
+          path="/services"
+          element={
+            <ServicesPage
+              user={user}
+              services={services}
+              workers={workers}
+              userLocation={userLocation}
+            />
+          }
+        />
+        <Route
+          path="/book/:workerId"
+          element={
+            <BookWorkerPage
+              user={user}
+              services={services}
+              workers={workers}
+              extraWorkCatalog={extraWorkCatalog}
+              userLocation={userLocation}
+              onUserLocationChanged={handleUserLocationChanged}
+              onBookingCreated={handleBookingCreated}
+              onEnsureHomeowner={ensureHomeownerSession}
+              notify={notify}
+            />
+          }
+        />
+        <Route path="/book" element={<Navigate to="/services" replace />} />
+        <Route
+          path="/bookings"
+          element={
+            <MyBookingsPage
+              user={user}
+              bookings={bookings}
+              onSwitchToHomeowner={() => handleQuickSwitch('homeowner@fixflow.in')}
+              onUserUpdated={(u) => setUser(u)}
+              onBookingsRefresh={() => refreshRoleData(user)}
+              onCancelBooking={handleCancelBooking}
+              notify={notify}
+            />
+          }
+        />
+        <Route path="/worker-portal" element={workerPortalNode} />
+        <Route path="/worker" element={workerPortalNode} />
+        <Route
+          path="/departments/:slug"
+          element={
+            <DepartmentRouteWrapper
+              user={user}
+              services={services}
+              tradeRules={tradeRules}
+              bookings={bookings}
+              onSelectServiceToBook={(svc) => setBookingModalService(svc)}
+              onOpenLocationModal={() => setLocationModalOpen(true)}
+              onNavigate={navigate}
+            />
+          }
+        />
+        <Route
+          path="/custom-problem"
+          element={
+            <div className="px-4 py-6">
+              <CustomProblemPage
+                user={user}
+                extraWorkCatalog={extraWorkCatalog}
+                initialPrefill={customPrefill}
+                onBooked={async () => {
+                  setCustomPrefill(null);
+                  await refreshRoleData(user);
+                }}
+                onRequireHomeowner={() => handleQuickSwitch('homeowner@fixflow.in', { stayOnPage: true })}
+                notify={notify}
+                navigate={navigate}
+              />
+            </div>
+          }
+        />
+        <Route
+          path="/history"
+          element={
+            <div className="px-4 py-6">
+              <BookingHistoryPage
+                user={user}
+                bookings={bookings}
+                onRefresh={() => refreshRoleData(user)}
+                onBookAgain={handleBookAgain}
+                onOpenActiveTracker={() => navigate('/bookings')}
+                notify={notify}
+                navigate={navigate}
+              />
+            </div>
+          }
+        />
+        <Route path="/how-it-works" element={<HowItWorksPage tradeRules={tradeRules} onNavigate={navigate} />} />
+        <Route path="/about" element={<AboutPage onNavigate={navigate} />} />
+        <Route
+          path="/admin"
+          element={
+            user.role !== 'admin' ? (
+              <div className="mx-auto max-w-2xl px-4 py-12 text-center">
+                <div className="rounded-3xl border border-[#E5E2DA] bg-white p-8 shadow-sm">
+                  <h2 className="text-xl font-extrabold text-ink">Manager Control Center</h2>
+                  <p className="mt-2 text-sm text-slate-600">
+                    Switch to the Admin Evaluator account to approve Worker KYC and audit Secret Code disputes.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickSwitch('admin@fixflow.in')}
+                    className="mt-5 rounded-full bg-ink px-6 py-2.5 text-xs font-extrabold text-white"
+                  >
+                    Switch to Admin Evaluator
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <AdminDashboard
+                overview={adminOverview}
+                onRefreshOverview={() => refreshRoleData(user)}
+                notify={notify}
+              />
+            )
+          }
+        />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    );
   }
 
   return (
@@ -708,6 +816,7 @@ export default function App() {
       <SiteNavbar
         currentPath={currentPath}
         user={user}
+        userLocation={userLocation}
         activeBookingsCount={activeBookingsCount}
         onNavigate={navigate}
         onOpenLocationModal={() => setLocationModalOpen(true)}
@@ -738,7 +847,7 @@ export default function App() {
         ))}
       </div>
 
-      <main className="flex-1 pb-16 md:pb-0">{renderMainContent()}</main>
+      <main className="flex-1 pb-16 md:pb-0">{renderMainRoutes()}</main>
 
       <footer className="border-t border-[#E5E2DA] bg-white py-6 pb-20 text-center text-xs text-slate-500 md:pb-6">
         <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-4 px-4 lg:flex-row">
@@ -753,6 +862,9 @@ export default function App() {
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-3 font-bold text-slate-600">
+            <button type="button" onClick={() => navigate('/services')} className="hover:text-pine-700">
+              Services &amp; Workers
+            </button>
             {DEPARTMENTS_CATALOG.map((d) => (
               <button
                 key={d.slug}
@@ -764,10 +876,10 @@ export default function App() {
               </button>
             ))}
             <button type="button" onClick={() => navigate('/bookings')} className="hover:text-pine-700">
-              Bookings
+              My Bookings
             </button>
-            <button type="button" onClick={() => navigate('/worker')} className="hover:text-pine-700">
-              Worker
+            <button type="button" onClick={() => navigate('/worker-portal')} className="hover:text-pine-700">
+              Worker Portal
             </button>
             <button type="button" onClick={() => navigate('/about')} className="text-pine-700 underline hover:text-pine-900">
               About FixFlow
@@ -785,11 +897,13 @@ export default function App() {
       <SwiggyLocationModal
         open={locationModalOpen}
         user={user}
+        userLocation={userLocation}
         onClose={() => setLocationModalOpen(false)}
         onUserUpdated={(u) => {
           setUser(u);
           userRef.current = u;
         }}
+        onUserLocationChanged={handleUserLocationChanged}
         notify={notify}
       />
 
@@ -798,9 +912,10 @@ export default function App() {
         extraWorkCatalog={extraWorkCatalog}
         user={user}
         onClose={() => setBookingModalService(null)}
-        onBooked={async () => {
+        onBooked={async (createdBooking) => {
+          if (createdBooking) handleBookingCreated(createdBooking);
           await refreshRoleData(user);
-          navigate('/book');
+          navigate('/bookings');
         }}
         onRequireHomeowner={async () => {
           await handleQuickSwitch('homeowner@fixflow.in', { stayOnPage: true });
@@ -817,18 +932,17 @@ export default function App() {
             body: { email: 'homeowner@fixflow.in' },
           });
           setStoredToken(res.token);
-          let finalUser = res.user;
-          if (loc) {
-            const locRes = await apiRequest('/api/auth/location', {
-              method: 'PATCH',
-              body: loc,
+          await applySession({ token: res.token, user: res.user }, { routeForRole: true });
+          if (loc?.addressLabel) {
+            handleUserLocationChanged({
+              englishAddress: loc.addressLabel,
+              lat: Number.isFinite(Number(loc.lat)) ? Number(loc.lat) : null,
+              lng: Number.isFinite(Number(loc.lng)) ? Number(loc.lng) : null,
+              source: loc.lat ? 'gps' : 'manual',
             });
-            finalUser = locRes.user;
           }
-          await applySession({ token: res.token, user: finalUser }, { routeForRole: true });
-          navigate('/book');
+          navigate('/services');
           setRoleGateOpen(false);
-          notify(`Entered as Customer (${finalUser.addressLabel})`);
         }}
         onSelectWorker={async (workerEmail, loc) => {
           sessionStorage.setItem('fixflow_role_chosen', '1');
@@ -838,7 +952,7 @@ export default function App() {
           });
           setStoredToken(res.token);
           let finalUser = res.user;
-          if (loc) {
+          if (loc?.lat && loc?.lng) {
             const locRes = await apiRequest('/api/auth/location', {
               method: 'PATCH',
               body: loc,
@@ -846,9 +960,9 @@ export default function App() {
             finalUser = locRes.user;
           }
           await applySession({ token: res.token, user: finalUser }, { routeForRole: true });
-          navigate('/worker');
+          navigate('/worker-portal');
           setRoleGateOpen(false);
-          notify(`Entered as ${finalUser.name} (${finalUser.addressLabel})`);
+          notify(`Entered as ${finalUser.name}`);
         }}
         onSelectManager={async () => {
           sessionStorage.setItem('fixflow_role_chosen', '1');
