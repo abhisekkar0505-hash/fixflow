@@ -705,7 +705,7 @@ export default function WorkerDashboard({
                           }));
                         }}
                         placeholder="4-Digit PIN"
-                        className="w-36 rounded-xl border border-[#DFDCD4] bg-white px-3 py-2 text-center font-mono text-base font-black tracking-[0.25em] focus:border-pine-600 focus:outline-none"
+                        className="w-44 rounded-xl border border-[#DFDCD4] bg-white px-3 py-2 text-center font-mono text-sm font-black tracking-widest placeholder:tracking-normal placeholder:font-semibold focus:border-pine-600 focus:outline-none"
                       />
                       <button
                         type="button"

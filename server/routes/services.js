@@ -77,7 +77,14 @@ router.get('/', async (req, res) => {
     if (req.query.tradeRole && req.query.tradeRole !== 'ALL') {
       filter.tradeRole = req.query.tradeRole;
     }
-    const services = await ServiceCatalog.find(filter).sort({ tradeRole: 1, fixedPrice: 1 });
+    const rawServices = await ServiceCatalog.find(filter).sort({ tradeRole: 1, fixedPrice: 1 });
+    const seen = new Set();
+    const services = rawServices.filter((s) => {
+      const k = `${s.tradeRole}::${s.title}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
     return res.json({ services, tradeRules: TRADE_RULES, extraWorkCatalog: EXTRA_WORK_CATALOG });
   } catch (err) {
     return res.status(500).json({ message: 'Failed to load service catalog' });

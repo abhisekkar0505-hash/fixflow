@@ -93,7 +93,14 @@ export async function handleMongoRoute({
   if (method === 'GET' && pathname === '/api/services') {
     const tradeRole = url.searchParams.get('tradeRole');
     const filter = tradeRole && tradeRole !== 'ALL' ? { tradeRole } : {};
-    const services = await ServiceCatalog.find(filter).sort({ tradeRole: 1, fixedPrice: 1 });
+    const rawServices = await ServiceCatalog.find(filter).sort({ tradeRole: 1, fixedPrice: 1 });
+    const seen = new Set();
+    const services = rawServices.filter((s) => {
+      const k = `${s.tradeRole}::${s.title}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
     return json({ services, tradeRules, extraWorkCatalog });
   }
 

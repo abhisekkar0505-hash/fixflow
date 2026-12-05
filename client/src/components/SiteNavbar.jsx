@@ -39,7 +39,7 @@ export default function SiteNavbar({
   const isBookingsActive = ['/bookings', '/book', '/history'].includes(currentPath);
 
   return (
-    <header className="border-b border-[#E5E2DA] bg-white/95 backdrop-blur">
+    <header className="relative z-40 border-b border-[#E5E2DA] bg-white/95 backdrop-blur">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2.5 sm:py-3">
         {/* Left: Logo + Swiggy/Zomato Live Location Pill */}
         <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:flex-initial">
