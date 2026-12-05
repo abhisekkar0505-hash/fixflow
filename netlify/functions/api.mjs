@@ -550,7 +550,7 @@ async function mutateDb(mutator) {
       return result;
     }
     const writeRes = await store.setJSON(STATE_KEY, db, { onlyIfMatch: etag });
-    if (writeRes.modified) {
+    if (!writeRes || writeRes.modified) {
       return result;
     }
   }

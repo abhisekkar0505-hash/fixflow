@@ -11,7 +11,7 @@
     "dev:client": "npm --prefix client run dev"
   },
   "dependencies": {
-    "@netlify/blobs": "^8.1.2",
+    "@netlify/blobs": "^11.1.12",
     "bcryptjs": "^2.4.3",
     "jsonwebtoken": "^9.0.2"
   }
