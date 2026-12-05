@@ -1,7 +1,7 @@
 "$schema" = "https://open-api.netlify.com/netlify.schema.json"
 
 [build]
-  command = "cd client && rm -f package-lock.json && npm install --include=dev && npm run build"
+  command = "rm -rf client/node_modules client/package-lock.json server/node_modules server/data && cd client && npm install --include=dev && npm run build"
   publish = "client/dist"
   functions = "netlify/functions"
 
