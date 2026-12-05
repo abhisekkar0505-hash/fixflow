@@ -95,7 +95,13 @@ router.patch('/bookings/:id/resolve-dispute', async (req, res) => {
       'Manager verified Before & After photo evidence. Scope honored; payout released to worker.';
 
     booking.status = 'COMPLETED';
+    booking.completedAt = new Date();
     booking.paymentStatus = 'RELEASED_TO_TECH';
+    booking.otpPlainForOwner = null;
+    booking.otpHash = null;
+    booking.otpInvalidated = true;
+    booking.locationSharingActive = false;
+    booking.userLiveLocation = undefined;
     booking.disputeResolvedNote = note;
     if (booking.rating !== null && booking.rating < 3) {
       booking.ratingQuarantined = true;

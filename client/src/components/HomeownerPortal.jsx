@@ -15,8 +15,10 @@ import {
   Snowflake,
   Hammer,
   Camera,
+  FileText,
+  RotateCcw,
 } from 'lucide-react';
-import { apiRequest, TRADE_META, STATUS_META } from '../api/client';
+import { apiRequest, API_BASE, TRADE_META, STATUS_META } from '../api/client';
 import LiveMap from './LiveMap';
 import JobChat from './JobChat';
 import LocationSelectorBar from './LocationSelectorBar';
@@ -35,10 +37,12 @@ export default function HomeownerPortal({
   bookings,
   initialTrade = 'ALL',
   onSelectServiceToBook,
+  onBookAgain,
   onSwitchToHomeowner,
   onUserUpdated,
   onBookingsRefresh,
   notify,
+  navigate,
 }) {
   const [selectedTrade, setSelectedTrade] = useState(initialTrade);
   const [togglingPlan, setTogglingPlan] = useState(false);
@@ -114,6 +118,19 @@ export default function HomeownerPortal({
       });
       await onBookingsRefresh();
       notify(approve ? 'Spare part approved & added to escrow.' : 'Spare part request declined.');
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setRespondingAddonId('');
+    }
+  }
+
+  async function handleCancelBooking(bookingId) {
+    setRespondingAddonId(bookingId);
+    try {
+      await apiRequest(`/api/bookings/${bookingId}/cancel`, { method: 'PATCH' });
+      await onBookingsRefresh();
+      notify('Booking cancelled, escrow refunded, and live GPS/OTP deactivated.');
     } catch (err) {
       notify(err.message, 'error');
     } finally {
@@ -304,12 +321,46 @@ export default function HomeownerPortal({
                           >
                             {statusInfo.label}
                           </span>
+                          {booking.isCustom && (
+                            <span className="ml-2 inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-900">
+                              Custom Problem
+                            </span>
+                          )}
                           <h3 className="mt-2 text-lg font-extrabold text-ink">
-                            {booking.serviceId?.title || 'Home Repair'}
+                            {booking.isCustom
+                              ? booking.customTitle
+                              : booking.serviceId?.title || 'Home Repair'}
                           </h3>
                           <p className="flex items-center gap-1 text-xs text-slate-500">
                             <MapPin className="h-3.5 w-3.5" /> {booking.serviceLocation?.address}
                           </p>
+                          {(booking.isCustom || booking.requestedExtraWork?.length > 0 || booking.extraWorkNote) && (
+                            <div className="mt-2 space-y-1 rounded-xl border border-[#EAE7DF] bg-[#FAF9F6] p-2.5 text-xs text-slate-700">
+                              {booking.isCustom && booking.customDescription && (
+                                <p>{booking.customDescription}</p>
+                              )}
+                              {booking.requestedExtraWork?.length > 0 && (
+                                <p className="font-semibold text-pine-800">
+                                  Additional Work: {booking.requestedExtraWork.map((e) => `${e.name} (+₹${e.price})`).join(', ')}
+                                </p>
+                              )}
+                              {booking.extraWorkNote && (
+                                <p>Extra Note: {booking.extraWorkNote}</p>
+                              )}
+                              {booking.customPhotoUrls?.length > 0 && (
+                                <div className="flex flex-wrap gap-2 pt-1">
+                                  {booking.customPhotoUrls.map((url) => (
+                                    <img
+                                      key={url}
+                                      src={`${API_BASE}${url}`}
+                                      alt="Custom issue"
+                                      className="h-14 w-16 rounded-lg border border-[#DFDCD4] object-cover"
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         <div className="rounded-2xl border border-[#ECE9E1] bg-[#FAF9F6] px-4 py-2.5 text-right">
@@ -412,14 +463,32 @@ export default function HomeownerPortal({
                           Leave Feedback / Rating
                         </button>
                       )}
+
+                      {['REQUESTED', 'ASSIGNED'].includes(booking.status) && (
+                        <button
+                          type="button"
+                          onClick={() => handleCancelBooking(booking._id)}
+                          disabled={respondingAddonId === booking._id}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 py-2 text-xs font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-60"
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          {respondingAddonId === booking._id ? 'Cancelling...' : 'Cancel Booking & Stop Live GPS'}
+                        </button>
+                      )}
                     </div>
 
                     <div className="space-y-4 lg:col-span-6">
                       <LiveMap
-                        homeCoords={booking.serviceLocation?.coordinates}
+                        homeCoords={
+                          booking.userLiveLocation?.coordinates?.length === 2
+                            ? booking.userLiveLocation.coordinates
+                            : booking.serviceLocation?.coordinates
+                        }
                         techCoords={techCoords}
                         homeLabel={booking.serviceLocation?.address}
                         techLabel={booking.technicianId?.name || 'Worker'}
+                        locationSharingActive={booking.locationSharingActive !== false}
+                        userLiveUpdatedAt={booking.userLiveLocation?.updatedAt}
                         heightClass="h-60"
                       />
                       <JobChat booking={booking} currentUser={user} onBookingUpdated={onBookingsRefresh} />
@@ -431,6 +500,30 @@ export default function HomeownerPortal({
           </div>
         </section>
       )}
+
+      {/* CUSTOM PROBLEM CTA BANNER */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-amber-200 bg-amber-50/70 p-5 shadow-sm">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-200/80 text-amber-900">
+            <FileText className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-extrabold text-ink">
+              Don&apos;t see your exact issue listed below?
+            </h2>
+            <p className="text-xs text-slate-600">
+              Submit a Custom Problem with your own description, category, and optional photos — nearby specialists will assess and quote transparently.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate?.('/custom-problem')}
+          className="rounded-xl bg-ink px-4 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-pine-700"
+        >
+          Describe Custom Problem
+        </button>
+      </section>
 
       {/* TRADE FILTER PILLS + ALL 8 SERVICES */}
       <section className="space-y-4">
@@ -580,11 +673,20 @@ export default function HomeownerPortal({
                 </p>
               </div>
             </div>
-            {isPro && (
-              <span className="rounded-full bg-pine-50 px-3 py-1 text-xs font-bold text-pine-700">
-                Preventive Pro Record Active
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {isPro && (
+                <span className="rounded-full bg-pine-50 px-3 py-1 text-xs font-bold text-pine-700">
+                  Preventive Pro Record Active
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => navigate?.('/history')}
+                className="rounded-xl border border-[#DFDCD4] bg-[#FAF9F6] px-3.5 py-1.5 text-xs font-bold text-ink hover:bg-slate-100"
+              >
+                Open Full My Booking History →
+              </button>
+            </div>
           </div>
 
           {pastBookings.length === 0 ? (
@@ -597,7 +699,9 @@ export default function HomeownerPortal({
                 <div key={b._id} className="flex flex-wrap items-center justify-between gap-4 py-4">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="text-sm font-extrabold text-ink">{b.serviceId?.title}</span>
+                      <span className="text-sm font-extrabold text-ink">
+                        {b.isCustom ? b.customTitle : b.serviceId?.title}
+                      </span>
                       <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
                         {b.status}
                       </span>
@@ -629,18 +733,25 @@ export default function HomeownerPortal({
                       </span>
                     )}
                     <span className="text-sm font-extrabold text-ink">₹{b.totalAmount}</span>
-                    {b.rating === null ? (
+                    {b.status === 'COMPLETED' && b.rating === null ? (
                       <button
                         onClick={() => setRatingTarget(b)}
                         className="rounded-full bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-ink hover:bg-amber-300"
                       >
                         Rate Worker
                       </button>
-                    ) : (
+                    ) : b.rating ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-800">
                         <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" /> {b.rating}/5
                       </span>
-                    )}
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => onBookAgain?.(b)}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#DFDCD4] bg-white px-3 py-1.5 text-xs font-bold text-ink hover:bg-slate-50"
+                    >
+                      <RotateCcw className="h-3 w-3" /> Book Again
+                    </button>
                   </div>
                 </div>
               ))}

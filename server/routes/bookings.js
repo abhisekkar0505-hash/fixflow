@@ -3,14 +3,27 @@ const bcrypt = require('bcryptjs');
 const User = require('../models/User');
 const ServiceCatalog = require('../models/ServiceCatalog');
 const Booking = require('../models/Booking');
+const { EXTRA_WORK_CATALOG } = require('./services');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
 const { haversineDistanceMeters } = require('../utils/geo');
-const { formatBookingForViewer, emitBookingUpdate } = require('../utils/bookingPresenter');
+const {
+  sanitizeBookingObject,
+  formatBookingForViewer,
+  emitBookingUpdate,
+} = require('../utils/bookingPresenter');
 
 const router = express.Router();
-
 const MAX_DISPATCH_METERS = 15000;
+const MAX_ARRIVAL_METERS = 150;
+const CUSTOM_VISIT_BASE_FEE = 199;
+
+function resolveExtraWorkItems(tradeRole, rawItems) {
+  const catalog = EXTRA_WORK_CATALOG[tradeRole] || [];
+  if (!Array.isArray(rawItems) || rawItems.length === 0) return [];
+  const chosenNames = new Set(rawItems.map((i) => (typeof i === 'string' ? i : i?.name)));
+  return catalog.filter((item) => chosenNames.has(item.name));
+}
 
 // GET /api/bookings/check-nearby?tradeRole=PLUMBING&lat=...&lng=...
 router.get('/check-nearby', authenticate, async (req, res) => {
@@ -27,18 +40,16 @@ router.get('/check-nearby', authenticate, async (req, res) => {
       tradeRole,
       isVerified: true,
       isOnline: true,
-    }).select('name phone tradeRole ratingAverage completedJobsCount addressLabel location isVerified isOnline');
+    }).select('name tradeRole ratingAverage completedJobsCount addressLabel location isVerified isOnline');
 
     const withDist = allTechs
       .map((t) => ({
         _id: t._id,
         name: t.name,
-        phone: t.phone,
         tradeRole: t.tradeRole,
         ratingAverage: t.ratingAverage,
         completedJobsCount: t.completedJobsCount,
         addressLabel: t.addressLabel,
-        location: t.location,
         distanceMeters: haversineDistanceMeters(t.location.coordinates, [lng, lat]),
       }))
       .sort((a, b) => a.distanceMeters - b.distanceMeters);
@@ -65,23 +76,26 @@ router.get('/', authenticate, async (req, res) => {
       const docs = await Booking.find({ homeownerId: req.user._id })
         .select('+otpPlainForOwner')
         .populate('homeownerId', 'name email phone subscriptionPlan addressLabel location')
-        .populate('technicianId', 'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location')
+        .populate(
+          'technicianId',
+          'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location'
+        )
         .populate('preferredTechnicianId', 'name tradeRole ratingAverage completedJobsCount addressLabel')
         .populate('serviceId')
         .sort({ createdAt: -1 });
 
-      const bookings = docs.map((d) => {
-        const obj = d.toObject();
-        delete obj.otpHash;
-        return obj;
-      });
+      const bookings = docs.map((d) => sanitizeBookingObject(d.toObject(), req.user));
       return res.json({ bookings });
     }
 
     if (req.user.role === 'technician') {
       const assignedDocs = await Booking.find({ technicianId: req.user._id })
-        .populate('homeownerId', 'name email phone subscriptionPlan addressLabel location')
-        .populate('technicianId', 'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location')
+        .populate('homeownerId', 'name email phone subscriptionPlan addressLabel')
+        .populate(
+          'technicianId',
+          'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location'
+        )
+        .populate('preferredTechnicianId', 'name tradeRole ratingAverage completedJobsCount addressLabel')
         .populate('serviceId')
         .sort({ createdAt: -1 });
 
@@ -90,6 +104,7 @@ router.get('/', authenticate, async (req, res) => {
         const nearbyDocs = await Booking.find({
           status: 'REQUESTED',
           tradeRole: req.user.tradeRole,
+          rejectedByTechnicianIds: { $ne: req.user._id },
           $or: [{ preferredTechnicianId: null }, { preferredTechnicianId: req.user._id }],
           serviceLocation: {
             $near: {
@@ -101,45 +116,37 @@ router.get('/', authenticate, async (req, res) => {
             },
           },
         })
-          .populate('homeownerId', 'name phone addressLabel location')
+          .populate('homeownerId', 'name addressLabel')
           .populate('preferredTechnicianId', 'name tradeRole')
           .populate('serviceId');
 
         availableJobs = nearbyDocs.map((d) => {
-          const obj = d.toObject();
-          delete obj.otpHash;
-          delete obj.otpPlainForOwner;
-          obj.distanceMeters = haversineDistanceMeters(
+          const raw = d.toObject();
+          const dist = haversineDistanceMeters(
             req.user.location.coordinates,
-            obj.serviceLocation.coordinates
+            raw.serviceLocation.coordinates
           );
-          return obj;
+          const clean = sanitizeBookingObject(raw, req.user);
+          clean.distanceMeters = dist;
+          return clean;
         });
       }
 
-      const assignedBookings = assignedDocs.map((d) => {
-        const obj = d.toObject();
-        delete obj.otpHash;
-        delete obj.otpPlainForOwner;
-        return obj;
-      });
-
+      const assignedBookings = assignedDocs.map((d) => sanitizeBookingObject(d.toObject(), req.user));
       return res.json({ assignedBookings, availableJobs });
     }
 
     // Admin
     const allDocs = await Booking.find({})
-      .populate('homeownerId', 'name email phone subscriptionPlan addressLabel location')
-      .populate('technicianId', 'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location')
+      .populate('homeownerId', 'name email phone subscriptionPlan addressLabel')
+      .populate(
+        'technicianId',
+        'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location'
+      )
       .populate('serviceId')
       .sort({ createdAt: -1 });
 
-    const bookings = allDocs.map((d) => {
-      const obj = d.toObject();
-      delete obj.otpHash;
-      delete obj.otpPlainForOwner;
-      return obj;
-    });
+    const bookings = allDocs.map((d) => sanitizeBookingObject(d.toObject(), req.user));
     return res.json({ bookings });
   } catch (err) {
     console.error('[GET Bookings Error]', err);
@@ -147,123 +154,331 @@ router.get('/', authenticate, async (req, res) => {
   }
 });
 
-// POST /api/bookings — Geo-Radar Matching + Proximity Check + Optional Specific Worker Booking
+// GET /api/bookings/:id — Strictly authorized single booking detail
+router.get('/:id', authenticate, async (req, res) => {
+  try {
+    const doc = await Booking.findById(req.params.id);
+    if (!doc) return res.status(404).json({ message: 'Booking not found' });
+
+    const uid = req.user._id.toString();
+    const isOwner = String(doc.homeownerId) === uid;
+    const isAssignedTech = doc.technicianId && String(doc.technicianId) === uid;
+    const isAdmin = req.user.role === 'admin';
+
+    if (!isOwner && !isAssignedTech && !isAdmin) {
+      return res.status(403).json({ message: 'Unauthorized access to this booking.' });
+    }
+
+    const formatted = await formatBookingForViewer(doc._id, req.user);
+    return res.json({ booking: formatted });
+  } catch (err) {
+    return res.status(500).json({ message: 'Failed to load booking details' });
+  }
+});
+
+// Shared booking creator for standard and custom problems
+async function createFixFlowBooking({
+  req,
+  tradeRole,
+  serviceId = null,
+  basePrice,
+  isCustom = false,
+  customTitle = '',
+  customDescription = '',
+  additionalInstructions = '',
+  customPhotoUrls = [],
+  address,
+  lat,
+  lng,
+  scopeAccepted,
+  preferredTechnicianId,
+  extraWorkItems = [],
+  extraWorkNote = '',
+}) {
+  if (!scopeAccepted) {
+    const err = new Error(
+      'You must tick the Scope-Lock agreement confirming the worker will only perform the booked task.'
+    );
+    err.status = 400;
+    throw err;
+  }
+
+  const coords = [
+    Number.isFinite(Number(lng)) ? Number(lng) : req.user.location.coordinates[0],
+    Number.isFinite(Number(lat)) ? Number(lat) : req.user.location.coordinates[1],
+  ];
+  const cleanAddress = (address || req.user.addressLabel || 'Location Confirmed').trim();
+
+  const allTradeTechs = await User.find({
+    role: 'technician',
+    tradeRole,
+    isVerified: true,
+    isOnline: true,
+  }).select('_id name location');
+
+  const nearbyTechs = allTradeTechs.filter(
+    (t) => haversineDistanceMeters(t.location.coordinates, coords) <= MAX_DISPATCH_METERS
+  );
+
+  if (nearbyTechs.length === 0) {
+    const nearestMeters = allTradeTechs
+      .map((t) => haversineDistanceMeters(t.location.coordinates, coords))
+      .sort((a, b) => a - b)[0];
+    const distText = Number.isFinite(nearestMeters)
+      ? `Nearest verified worker is ${(nearestMeters / 1000).toFixed(1)} km away (limit: 15 km).`
+      : 'No verified online workers are currently available in this trade (check Manager KYC or worker Online status).';
+    const err = new Error(
+      `Cannot book: No verified ${tradeRole} worker is nearby your location. ${distText}`
+    );
+    err.status = 400;
+    throw err;
+  }
+
+  let chosenTech = null;
+  if (preferredTechnicianId) {
+    chosenTech = nearbyTechs.find((t) => t._id.toString() === String(preferredTechnicianId));
+    if (!chosenTech) {
+      const err = new Error(
+        'The selected worker is either offline, unverified, or more than 15 km away from your location.'
+      );
+      err.status = 400;
+      throw err;
+    }
+  }
+
+  const verifiedExtraItems = resolveExtraWorkItems(tradeRole, extraWorkItems);
+  const extraWorkCharge = verifiedExtraItems.reduce((sum, item) => sum + item.price, 0);
+  const subtotal = basePrice + extraWorkCharge;
+  const isPro = req.user.subscriptionPlan === 'preventive_pro';
+  const discountAmount = isPro ? Math.round(subtotal * 0.15) : 0;
+  const totalAmount = subtotal - discountAmount;
+
+  const otpPlain = String(Math.floor(1000 + Math.random() * 9000));
+  const otpHash = await bcrypt.hash(otpPlain, 8);
+
+  const booking = await Booking.create({
+    homeownerId: req.user._id,
+    preferredTechnicianId: chosenTech ? chosenTech._id : null,
+    serviceId,
+    tradeRole,
+    isCustom,
+    customTitle,
+    customDescription,
+    additionalInstructions,
+    customPhotoUrls,
+    serviceLocation: {
+      type: 'Point',
+      coordinates: coords,
+      address: cleanAddress,
+    },
+    userLiveLocation: {
+      type: 'Point',
+      coordinates: coords,
+      updatedAt: new Date(),
+    },
+    locationSharingActive: true,
+    status: 'REQUESTED',
+    scopeAcceptedByCustomer: true,
+    basePrice,
+    requestedExtraWork: verifiedExtraItems,
+    extraWorkNote: String(extraWorkNote || '').trim(),
+    extraWorkCharge,
+    discountAmount,
+    approvedAddOns: [],
+    pendingAddOn: null,
+    totalAmount,
+    paymentStatus: 'HELD_IN_ESCROW',
+    otpHash,
+    otpPlainForOwner: otpPlain,
+    otpInvalidated: false,
+    timeline: [
+      {
+        label: chosenTech
+          ? `Booked specifically for ${chosenTech.name} (₹${totalAmount} held in escrow)`
+          : `Booking placed for nearby workers (₹${totalAmount} held in escrow)`,
+      },
+    ],
+  });
+
+  const io = req.app.get('io');
+  const formattedForOwner = await formatBookingForViewer(booking._id, req.user);
+  const targetTechs = chosenTech ? [chosenTech] : nearbyTechs;
+
+  if (io) {
+    for (const tech of targetTechs) {
+      const dist = haversineDistanceMeters(tech.location.coordinates, coords);
+      const alertPayload = sanitizeBookingObject(
+        { ...formattedForOwner },
+        { _id: tech._id.toString(), role: 'technician' }
+      );
+      alertPayload.distanceMeters = dist;
+      io.to(`user_${tech._id.toString()}`).emit('new_job_alert', alertPayload);
+    }
+    const adminPayload = sanitizeBookingObject({ ...formattedForOwner }, { _id: 'admin', role: 'admin' });
+    io.to('role_admin').emit('booking_updated', adminPayload);
+  }
+
+  return { booking: formattedForOwner, matchedTechniciansCount: targetTechs.length };
+}
+
+// POST /api/bookings — Standard Service Booking + Optional Extra Work
 router.post('/', authenticate, requireRole('homeowner'), async (req, res) => {
   try {
-    const { serviceId, address, lat, lng, scopeAccepted, preferredTechnicianId } = req.body;
-
-    if (!scopeAccepted) {
-      return res.status(400).json({
-        message: 'You must tick the Scope-Lock agreement confirming the worker will only perform the booked task.',
-      });
-    }
+    const {
+      serviceId,
+      address,
+      lat,
+      lng,
+      scopeAccepted,
+      preferredTechnicianId,
+      requestedExtraWork,
+      extraWorkItems,
+      extraWorkNote,
+    } = req.body;
 
     const service = await ServiceCatalog.findById(serviceId);
     if (!service) {
       return res.status(404).json({ message: 'Selected repair service not found.' });
     }
 
-    const coords = [
-      Number.isFinite(Number(lng)) ? Number(lng) : req.user.location.coordinates[0],
-      Number.isFinite(Number(lat)) ? Number(lat) : req.user.location.coordinates[1],
-    ];
-    const cleanAddress = (address || req.user.addressLabel || 'Jaipur, Rajasthan').trim();
-
-    // Enforce proximity check before booking so distant mismatches never happen
-    const allTradeTechs = await User.find({
-      role: 'technician',
+    const result = await createFixFlowBooking({
+      req,
       tradeRole: service.tradeRole,
-      isVerified: true,
-      isOnline: true,
-    }).select('_id name location');
+      serviceId: service._id,
+      basePrice: service.fixedPrice,
+      isCustom: false,
+      address,
+      lat,
+      lng,
+      scopeAccepted,
+      preferredTechnicianId,
+      extraWorkItems: requestedExtraWork || extraWorkItems,
+      extraWorkNote,
+    });
 
-    const nearbyTechs = allTradeTechs.filter(
-      (t) => haversineDistanceMeters(t.location.coordinates, coords) <= MAX_DISPATCH_METERS
-    );
+    return res.status(201).json(result);
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ message: err.message });
+    console.error('[Create Booking Error]', err);
+    return res.status(500).json({ message: 'Could not create booking' });
+  }
+});
 
-    if (nearbyTechs.length === 0) {
-      const nearestMeters = allTradeTechs
-        .map((t) => haversineDistanceMeters(t.location.coordinates, coords))
-        .sort((a, b) => a - b)[0];
-      const distText = Number.isFinite(nearestMeters)
-        ? `Nearest verified worker is ${(nearestMeters / 1000).toFixed(1)} km away (limit: 15 km).`
-        : 'No verified online workers are currently available in this trade (check Manager KYC or worker Online status).';
-      return res.status(400).json({
-        message: `Cannot book: No verified ${service.tradeRole} worker is nearby your location. ${distText}`,
+// POST /api/bookings/custom — Custom Problem Request (with optional problem images)
+router.post(
+  '/custom',
+  authenticate,
+  requireRole('homeowner'),
+  upload.array('photos', 3),
+  async (req, res) => {
+    try {
+      const {
+        customTitle,
+        customDescription,
+        tradeRole,
+        additionalInstructions = '',
+        address,
+        lat,
+        lng,
+        scopeAccepted,
+        preferredTechnicianId,
+        requestedExtraWork,
+        extraWorkItems,
+        extraWorkNote,
+      } = req.body;
+
+      if (!customTitle || !customDescription) {
+        return res.status(400).json({ message: 'Please enter a problem title and detailed description.' });
+      }
+      if (!['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'].includes(tradeRole)) {
+        return res.status(400).json({ message: 'Please choose a valid repair trade category.' });
+      }
+
+      const rawExtra = requestedExtraWork ?? extraWorkItems;
+      const parsedExtra =
+        typeof rawExtra === 'string'
+          ? JSON.parse(rawExtra || '[]')
+          : Array.isArray(rawExtra)
+          ? rawExtra
+          : [];
+
+      const customPhotoUrls = Array.isArray(req.files)
+        ? req.files.map((f) => `/uploads/${f.filename}`)
+        : [];
+
+      const result = await createFixFlowBooking({
+        req,
+        tradeRole,
+        serviceId: null,
+        basePrice: CUSTOM_VISIT_BASE_FEE,
+        isCustom: true,
+        customTitle: String(customTitle).trim(),
+        customDescription: String(customDescription).trim(),
+        additionalInstructions: String(additionalInstructions || '').trim(),
+        customPhotoUrls,
+        address,
+        lat,
+        lng,
+        scopeAccepted: scopeAccepted === true || scopeAccepted === 'true',
+        preferredTechnicianId: preferredTechnicianId || null,
+        extraWorkItems: parsedExtra,
+        extraWorkNote,
+      });
+
+      return res.status(201).json(result);
+    } catch (err) {
+      if (err.status) return res.status(err.status).json({ message: err.message });
+      console.error('[Create Custom Booking Error]', err);
+      return res.status(500).json({ message: 'Could not create custom service request' });
+    }
+  }
+);
+
+// PATCH /api/bookings/:id/live-location — Customer live GPS stream shared ONLY with assigned worker
+router.patch('/:id/live-location', authenticate, requireRole('homeowner'), async (req, res) => {
+  try {
+    const booking = await Booking.findById(req.params.id);
+    if (!booking) return res.status(404).json({ message: 'Booking not found' });
+    if (String(booking.homeownerId) !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Not your booking.' });
+    }
+    if (['COMPLETED', 'CANCELLED'].includes(booking.status) || !booking.locationSharingActive) {
+      return res.status(400).json({ message: 'Location sharing is stopped for completed or cancelled bookings.' });
+    }
+
+    const lat = Number(req.body.lat);
+    const lng = Number(req.body.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({ message: 'Valid lat and lng are required.' });
+    }
+
+    booking.userLiveLocation = {
+      type: 'Point',
+      coordinates: [lng, lat],
+      updatedAt: new Date(),
+    };
+    if (typeof req.body.address === 'string' && req.body.address.trim()) {
+      booking.serviceLocation.address = req.body.address.trim();
+    }
+    await booking.save();
+
+    req.user.location = { type: 'Point', coordinates: [lng, lat] };
+    await req.user.save();
+
+    const io = req.app.get('io');
+    if (io && booking.technicianId) {
+      io.to(`user_${booking.technicianId.toString()}`).emit('user_location_update', {
+        bookingId: booking._id.toString(),
+        coordinates: [lng, lat],
+        updatedAt: booking.userLiveLocation.updatedAt,
       });
     }
 
-    let chosenTech = null;
-    if (preferredTechnicianId) {
-      chosenTech = nearbyTechs.find((t) => t._id.toString() === String(preferredTechnicianId));
-      if (!chosenTech) {
-        return res.status(400).json({
-          message: 'The selected worker is either offline, unverified, or more than 15 km away from your location.',
-        });
-      }
-    }
-
-    const basePrice = service.fixedPrice;
-    const isPro = req.user.subscriptionPlan === 'preventive_pro';
-    const discountAmount = isPro ? Math.round(basePrice * 0.15) : 0;
-    const totalAmount = basePrice - discountAmount;
-
-    const otpPlain = String(Math.floor(1000 + Math.random() * 9000));
-    const otpHash = await bcrypt.hash(otpPlain, 8);
-
-    const booking = await Booking.create({
-      homeownerId: req.user._id,
-      preferredTechnicianId: chosenTech ? chosenTech._id : null,
-      serviceId: service._id,
-      tradeRole: service.tradeRole,
-      serviceLocation: {
-        type: 'Point',
-        coordinates: coords,
-        address: cleanAddress,
-      },
-      status: 'REQUESTED',
-      scopeAcceptedByCustomer: true,
-      basePrice,
-      discountAmount,
-      approvedAddOns: [],
-      pendingAddOn: null,
-      totalAmount,
-      paymentStatus: 'HELD_IN_ESCROW',
-      otpHash,
-      otpPlainForOwner: otpPlain,
-      timeline: [
-        {
-          label: chosenTech
-            ? `Booked specifically for ${chosenTech.name} (₹${totalAmount} held in escrow)`
-            : `Booking placed for nearby workers (₹${totalAmount} held in escrow)`,
-        },
-      ],
-    });
-
-    const io = req.app.get('io');
-    const formattedForOwner = await formatBookingForViewer(booking._id, req.user);
-    const alertPayload = { ...formattedForOwner };
-    delete alertPayload.otpPlainForOwner;
-
-    const targetTechs = chosenTech ? [chosenTech] : nearbyTechs;
-    if (io) {
-      for (const tech of targetTechs) {
-        const dist = haversineDistanceMeters(tech.location.coordinates, coords);
-        io.to(`user_${tech._id.toString()}`).emit('new_job_alert', {
-          ...alertPayload,
-          distanceMeters: dist,
-        });
-      }
-      io.to('role_admin').emit('booking_updated', alertPayload);
-    }
-
-    return res.status(201).json({
-      booking: formattedForOwner,
-      matchedTechniciansCount: targetTechs.length,
-    });
+    const formatted = await formatBookingForViewer(booking._id, req.user);
+    return res.json({ booking: formatted });
   } catch (err) {
-    console.error('[Create Booking Error]', err);
-    return res.status(500).json({ message: 'Could not create booking' });
+    console.error('[Live Location Error]', err);
+    return res.status(500).json({ message: 'Failed to update live location' });
   }
 });
 
@@ -284,10 +499,10 @@ router.patch('/:id/accept', authenticate, requireRole('technician'), async (req,
       if (preCheck.preferredTechnicianId && String(preCheck.preferredTechnicianId) !== req.user._id.toString()) {
         return res.status(403).json({ message: 'Customer specifically booked another nearby worker for this job.' });
       }
-      const dist = haversineDistanceMeters(
-        req.user.location.coordinates,
-        preCheck.serviceLocation.coordinates
-      );
+      const targetCoords = preCheck.userLiveLocation?.coordinates?.length === 2
+        ? preCheck.userLiveLocation.coordinates
+        : preCheck.serviceLocation.coordinates;
+      const dist = haversineDistanceMeters(req.user.location.coordinates, targetCoords);
       if (dist > MAX_DISPATCH_METERS) {
         return res.status(400).json({
           message: `Proximity check failed: This customer is ${(dist / 1000).toFixed(1)} km away (must be within 15 km).`,
@@ -300,6 +515,7 @@ router.patch('/:id/accept', authenticate, requireRole('technician'), async (req,
         _id: req.params.id,
         status: 'REQUESTED',
         tradeRole: req.user.tradeRole,
+        rejectedByTechnicianIds: { $ne: req.user._id },
         $or: [{ preferredTechnicianId: null }, { preferredTechnicianId: req.user._id }],
       },
       {
@@ -332,7 +548,68 @@ router.patch('/:id/accept', authenticate, requireRole('technician'), async (req,
   }
 });
 
-// PATCH /api/bookings/:id/arrive — Geofence Arrival Gate (<=100m or demoBypass)
+// PATCH /api/bookings/:id/reject — Worker rejects an incoming request
+router.patch('/:id/reject', authenticate, requireRole('technician'), async (req, res) => {
+  try {
+    const booking = await Booking.findById(req.params.id);
+    if (!booking) return res.status(404).json({ message: 'Booking not found' });
+    if (booking.status !== 'REQUESTED') {
+      return res.status(400).json({ message: 'Only pending requests can be rejected.' });
+    }
+
+    if (!booking.rejectedByTechnicianIds.some((id) => String(id) === req.user._id.toString())) {
+      booking.rejectedByTechnicianIds.push(req.user._id);
+    }
+    if (booking.preferredTechnicianId && String(booking.preferredTechnicianId) === req.user._id.toString()) {
+      booking.preferredTechnicianId = null;
+      booking.timeline.push({
+        label: `${req.user.name} declined direct request — opened to other nearby workers`,
+      });
+    } else {
+      booking.timeline.push({ label: `${req.user.name} declined request` });
+    }
+    await booking.save();
+
+    const io = req.app.get('io');
+    await emitBookingUpdate(io, booking._id);
+    return res.json({ rejected: true, bookingId: booking._id });
+  } catch (err) {
+    return res.status(500).json({ message: 'Failed to reject job' });
+  }
+});
+
+// PATCH /api/bookings/:id/cancel — Homeowner cancels pending/assigned booking
+router.patch('/:id/cancel', authenticate, requireRole('homeowner'), async (req, res) => {
+  try {
+    const booking = await Booking.findById(req.params.id);
+    if (!booking) return res.status(404).json({ message: 'Booking not found' });
+    if (String(booking.homeownerId) !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Not your booking.' });
+    }
+    if (!['REQUESTED', 'ASSIGNED'].includes(booking.status)) {
+      return res.status(400).json({ message: 'Cannot cancel once work has arrived or started.' });
+    }
+
+    booking.status = 'CANCELLED';
+    booking.paymentStatus = 'REFUNDED';
+    booking.locationSharingActive = false;
+    booking.userLiveLocation = undefined;
+    booking.otpPlainForOwner = null;
+    booking.otpHash = null;
+    booking.otpInvalidated = true;
+    booking.timeline.push({ label: 'Cancelled by homeowner — escrow refunded & location sharing stopped' });
+    await booking.save();
+
+    const io = req.app.get('io');
+    await emitBookingUpdate(io, booking._id);
+    const formatted = await formatBookingForViewer(booking._id, req.user);
+    return res.json({ booking: formatted });
+  } catch (err) {
+    return res.status(500).json({ message: 'Failed to cancel booking' });
+  }
+});
+
+// PATCH /api/bookings/:id/arrive — Real GPS Geofence Arrival Gate (<=150m)
 router.patch('/:id/arrive', authenticate, requireRole('technician'), async (req, res) => {
   try {
     const booking = await Booking.findById(req.params.id);
@@ -344,35 +621,31 @@ router.patch('/:id/arrive', authenticate, requireRole('technician'), async (req,
       return res.status(400).json({ message: `Cannot mark arrival from status ${booking.status}.` });
     }
 
-    const { lat, lng, demoBypass } = req.body || {};
-    let techCoords = req.user.location.coordinates;
-
-    if (demoBypass) {
-      // Simulate worker driving right up to the customer's doorstep (~12m away)
-      const [custLng, custLat] = booking.serviceLocation.coordinates;
-      techCoords = [custLng + 0.0001, custLat + 0.00008];
-      req.user.location = { type: 'Point', coordinates: techCoords };
-      await req.user.save();
-    } else if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
-      techCoords = [Number(lng), Number(lat)];
-      req.user.location = { type: 'Point', coordinates: techCoords };
-      await req.user.save();
-    }
-
-    const distanceMeters = haversineDistanceMeters(techCoords, booking.serviceLocation.coordinates);
-    if (!demoBypass && distanceMeters > 100) {
+    const { lat, lng } = req.body || {};
+    if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) {
       return res.status(400).json({
-        message: `Geofence blocked: You are ${distanceMeters}m away from the customer's house (must be within 100m). Use "Pretend I Am at the Door" to test on laptop.`,
+        message: 'Live GPS coordinates (lat, lng) are required to verify arrival at the customer location.',
+      });
+    }
+    const techCoords = [Number(lng), Number(lat)];
+    req.user.location = { type: 'Point', coordinates: techCoords };
+    await req.user.save();
+
+    const targetCoords =
+      booking.userLiveLocation?.coordinates?.length === 2
+        ? booking.userLiveLocation.coordinates
+        : booking.serviceLocation.coordinates;
+
+    const distanceMeters = haversineDistanceMeters(techCoords, targetCoords);
+    if (distanceMeters > MAX_ARRIVAL_METERS) {
+      return res.status(400).json({
+        message: `Geofence blocked: Your GPS is ${distanceMeters}m away from the customer's location (must be within ${MAX_ARRIVAL_METERS}m).`,
         distanceMeters,
       });
     }
 
     booking.status = 'ARRIVED';
-    booking.timeline.push({
-      label: demoBypass
-        ? 'Technician arrived at doorstep (Doorstep GPS simulated)'
-        : `Technician arrived within ${distanceMeters}m geofence`,
-    });
+    booking.timeline.push({ label: `Technician arrived within ${distanceMeters}m geofence` });
     await booking.save();
 
     const io = req.app.get('io');
@@ -448,17 +721,18 @@ router.post('/:id/addon', authenticate, requireRole('technician'), async (req, r
     }
 
     const { addOnName } = req.body;
-    const allowedItem = booking.serviceId.allowedAddOns.find((a) => a.name === addOnName);
+    const allowedList = booking.serviceId?.allowedAddOns || EXTRA_WORK_CATALOG[booking.tradeRole] || [];
+    const allowedItem = allowedList.find((a) => a.name === addOnName);
     if (!allowedItem) {
       return res.status(400).json({
-        message: 'Only spare parts from the fixed Admin-capped rate card are allowed.',
+        message: 'Only parts/work from the fixed Admin-capped rate card are allowed here.',
       });
     }
 
     booking.pendingAddOn = { name: allowedItem.name, price: allowedItem.price };
     booking.status = 'ADDON_PENDING';
     booking.timeline.push({
-      label: `Spare part requested: ${allowedItem.name} (₹${allowedItem.price})`,
+      label: `Spare part / extra work requested: ${allowedItem.name} (₹${allowedItem.price})`,
     });
     await booking.save();
 
@@ -479,7 +753,48 @@ router.post('/:id/addon', authenticate, requireRole('technician'), async (req, r
   }
 });
 
-// PATCH /api/bookings/:id/addon-respond — Customer approves or rejects spare part
+// POST /api/bookings/:id/propose-price — Worker proposes revised price for custom problem or extra work assessment
+router.post('/:id/propose-price', authenticate, requireRole('technician'), async (req, res) => {
+  try {
+    const booking = await Booking.findById(req.params.id);
+    if (!booking) return res.status(404).json({ message: 'Booking not found' });
+    if (String(booking.technicianId) !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Not assigned to this booking.' });
+    }
+    if (!['ARRIVED', 'IN_PROGRESS'].includes(booking.status)) {
+      return res.status(400).json({ message: 'Price proposal can only be sent after arrival or during repair.' });
+    }
+
+    const title = String(req.body.description || req.body.title || '').trim();
+    const price = Number(req.body.price);
+    if (!title || !Number.isFinite(price) || price <= 0 || price > 25000) {
+      return res.status(400).json({ message: 'Provide a valid work description and price between ₹1 and ₹25,000.' });
+    }
+
+    booking.pendingAddOn = { name: `Proposed Work: ${title}`, price: Math.round(price) };
+    booking.status = 'ADDON_PENDING';
+    booking.timeline.push({
+      label: `Worker proposed revised extra/custom charge: ${title} (₹${Math.round(price)})`,
+    });
+    await booking.save();
+
+    const io = req.app.get('io');
+    await emitBookingUpdate(io, booking._id);
+    if (io) {
+      io.to(`user_${booking.homeownerId.toString()}`).emit('addon_requested', {
+        bookingId: booking._id.toString(),
+        pendingAddOn: booking.pendingAddOn,
+      });
+    }
+
+    const formatted = await formatBookingForViewer(booking._id, req.user);
+    return res.json({ booking: formatted });
+  } catch (err) {
+    return res.status(500).json({ message: 'Failed to propose revised price' });
+  }
+});
+
+// PATCH /api/bookings/:id/addon-respond — Customer approves or rejects spare part / proposed charge
 router.patch('/:id/addon-respond', authenticate, requireRole('homeowner'), async (req, res) => {
   try {
     const booking = await Booking.findById(req.params.id);
@@ -488,7 +803,7 @@ router.patch('/:id/addon-respond', authenticate, requireRole('homeowner'), async
       return res.status(403).json({ message: 'Not your booking.' });
     }
     if (booking.status !== 'ADDON_PENDING' || !booking.pendingAddOn) {
-      return res.status(400).json({ message: 'No pending spare part request to respond to.' });
+      return res.status(400).json({ message: 'No pending spare part or extra charge request.' });
     }
 
     const approve = Boolean(req.body.approve);
@@ -498,16 +813,16 @@ router.patch('/:id/addon-respond', authenticate, requireRole('homeowner'), async
       booking.approvedAddOns.push({ name: part.name, price: part.price });
       booking.totalAmount += part.price;
       booking.timeline.push({
-        label: `Customer approved spare part: ${part.name} (+₹${part.price} added to escrow)`,
+        label: `Customer approved charge: ${part.name} (+₹${part.price} added to escrow)`,
       });
     } else {
       booking.timeline.push({
-        label: `Customer declined spare part: ${part.name}`,
+        label: `Customer rejected additional charge: ${part.name}`,
       });
     }
 
     booking.pendingAddOn = null;
-    booking.status = 'IN_PROGRESS';
+    booking.status = booking.beforePhotoUrl ? 'IN_PROGRESS' : 'ARRIVED';
     await booking.save();
 
     const io = req.app.get('io');
@@ -521,7 +836,7 @@ router.patch('/:id/addon-respond', authenticate, requireRole('homeowner'), async
   }
 });
 
-// POST /api/bookings/:id/complete — Dual-Proof Close (After Photo + 4-Digit Secret Code)
+// POST /api/bookings/:id/complete — Dual-Proof Close + OTP Invalidation + Stop Live Location
 router.post(
   '/:id/complete',
   authenticate,
@@ -529,18 +844,21 @@ router.post(
   upload.single('photo'),
   async (req, res) => {
     try {
-      const booking = await Booking.findById(req.params.id).select('+otpHash');
+      const booking = await Booking.findById(req.params.id).select('+otpHash +otpPlainForOwner');
       if (!booking) return res.status(404).json({ message: 'Booking not found' });
       if (String(booking.technicianId) !== req.user._id.toString()) {
         return res.status(403).json({ message: 'Not assigned to this booking.' });
       }
       if (booking.status !== 'IN_PROGRESS') {
         return res.status(400).json({
-          message: `Cannot complete job from status ${booking.status}. Ensure Before Photo is uploaded and no spare-part approval is pending.`,
+          message: `Cannot complete job from status ${booking.status}. Ensure Before Photo is uploaded and no approval is pending.`,
         });
       }
       if (!booking.beforePhotoUrl) {
         return res.status(400).json({ message: 'Before Photo is mandatory before completion.' });
+      }
+      if (booking.otpInvalidated || !booking.otpHash) {
+        return res.status(400).json({ message: 'This booking OTP has already been invalidated.' });
       }
       if (!req.file) {
         return res.status(400).json({ message: 'Please upload the After Photo proof.' });
@@ -552,7 +870,8 @@ router.post(
       }
       if (booking.otpAttempts >= 3) {
         return res.status(429).json({
-          message: 'Maximum OTP attempts (3) reached. Use "Customer Refusing Secret Code — Report Problem" to escalate to Manager.',
+          message:
+            'Maximum OTP attempts (3) reached. Use "Customer Refusing Secret Code — Report Problem" to escalate to Manager.',
         });
       }
 
@@ -572,7 +891,15 @@ router.post(
         capturedAt: new Date(),
       };
       booking.status = 'COMPLETED';
+      booking.completedAt = new Date();
       booking.paymentStatus = 'RELEASED_TO_TECH';
+      // Invalidate OTP and stop live location sharing immediately upon completion
+      booking.otpPlainForOwner = null;
+      booking.otpHash = null;
+      booking.otpInvalidated = true;
+      booking.locationSharingActive = false;
+      booking.userLiveLocation = undefined;
+
       booking.timeline.push({
         label: `Completed with After Photo & 4-digit Secret Code. ₹${booking.totalAmount} released to worker.`,
       });
@@ -592,7 +919,7 @@ router.post(
   }
 );
 
-// POST /api/bookings/:id/dispute-otp — OTP Hostage Override (Protects honest workers)
+// POST /api/bookings/:id/dispute-otp — OTP Hostage Override
 router.post(
   '/:id/dispute-otp',
   authenticate,
@@ -622,6 +949,8 @@ router.post(
       booking.status = 'OTP_DISPUTE_HOLD';
       booking.paymentStatus = 'DISPUTE_FROZEN';
       booking.scopeRefusalFlag = true;
+      booking.locationSharingActive = false;
+      booking.userLiveLocation = undefined;
       booking.disputeReason =
         (req.body.reason || '').trim() ||
         'Customer demanded unbooked free extra work and withheld the 4-digit Secret Code.';
@@ -680,7 +1009,7 @@ router.post('/:id/rate', authenticate, requireRole('homeowner'), async (req, res
       const tech = await User.findById(booking.technicianId);
       if (tech) {
         const count = tech.ratingCount || 1;
-        const nextAvg = ((tech.ratingAverage * count) + numRating) / (count + 1);
+        const nextAvg = (tech.ratingAverage * count + numRating) / (count + 1);
         tech.ratingAverage = Number(nextAvg.toFixed(2));
         tech.ratingCount = count + 1;
         await tech.save();
@@ -718,14 +1047,13 @@ router.post('/:id/messages', authenticate, async (req, res) => {
       return res.status(400).json({ message: 'Message cannot be empty.' });
     }
 
-    const msg = {
+    booking.messages.push({
       senderId: req.user._id,
       senderName: req.user.name,
       senderRole: req.user.role,
       text,
       createdAt: new Date(),
-    };
-    booking.messages.push(msg);
+    });
     await booking.save();
 
     const io = req.app.get('io');

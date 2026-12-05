@@ -24,12 +24,25 @@ const bookingSchema = new mongoose.Schema(
     homeownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     technicianId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     preferredTechnicianId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
-    serviceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ServiceCatalog', required: true },
+    rejectedByTechnicianIds: {
+      type: [mongoose.Schema.Types.ObjectId],
+      ref: 'User',
+      default: [],
+    },
+    serviceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ServiceCatalog', default: null },
     tradeRole: {
       type: String,
       enum: ['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'],
       required: true,
     },
+    // Custom Problem fields
+    isCustom: { type: Boolean, default: false },
+    customTitle: { type: String, default: '', trim: true },
+    customDescription: { type: String, default: '', trim: true },
+    additionalInstructions: { type: String, default: '', trim: true },
+    customPhotoUrls: { type: [String], default: [] },
+
+    // Booking Location & Real-Time Live Location Sharing
     serviceLocation: {
       type: {
         type: String,
@@ -43,6 +56,20 @@ const bookingSchema = new mongoose.Schema(
       },
       address: { type: String, required: true },
     },
+    userLiveLocation: {
+      type: {
+        type: String,
+        enum: ['Point'],
+        default: 'Point',
+      },
+      coordinates: {
+        type: [Number],
+        default: undefined,
+      },
+      updatedAt: { type: Date, default: null },
+    },
+    locationSharingActive: { type: Boolean, default: true },
+
     status: {
       type: String,
       enum: [
@@ -59,17 +86,21 @@ const bookingSchema = new mongoose.Schema(
     },
     scopeAcceptedByCustomer: { type: Boolean, default: true },
     basePrice: { type: Number, required: true },
+    requestedExtraWork: { type: [addOnItemSchema], default: [] },
+    extraWorkNote: { type: String, default: '', trim: true },
+    extraWorkCharge: { type: Number, default: 0 },
     discountAmount: { type: Number, default: 0 },
     approvedAddOns: { type: [addOnItemSchema], default: [] },
     pendingAddOn: { type: addOnItemSchema, default: null },
     totalAmount: { type: Number, required: true },
     paymentStatus: {
       type: String,
-      enum: ['HELD_IN_ESCROW', 'RELEASED_TO_TECH', 'DISPUTE_FROZEN'],
+      enum: ['HELD_IN_ESCROW', 'RELEASED_TO_TECH', 'DISPUTE_FROZEN', 'REFUNDED'],
       default: 'HELD_IN_ESCROW',
     },
-    otpHash: { type: String, required: true, select: false },
-    otpPlainForOwner: { type: String, required: true, select: false },
+    otpHash: { type: String, default: null, select: false },
+    otpPlainForOwner: { type: String, default: null, select: false },
+    otpInvalidated: { type: Boolean, default: false },
     otpAttempts: { type: Number, default: 0 },
     beforePhotoUrl: { type: String, default: null },
     afterPhotoUrl: { type: String, default: null },
@@ -89,6 +120,7 @@ const bookingSchema = new mongoose.Schema(
     rating: { type: Number, min: 1, max: 5, default: null },
     ratingComment: { type: String, default: '' },
     ratingQuarantined: { type: Boolean, default: false },
+    completedAt: { type: Date, default: null },
     messages: { type: [chatMessageSchema], default: [] },
     timeline: [
       {

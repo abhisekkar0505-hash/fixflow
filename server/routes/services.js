@@ -34,6 +34,30 @@ const TRADE_RULES = [
   },
 ];
 
+// Configurable Extra Work Catalog (per trade) for "Additional Work" during booking
+const EXTRA_WORK_CATALOG = {
+  PLUMBING: [
+    { name: 'Additional Tap / Angle Valve Repair', price: 150 },
+    { name: 'Extra Sink / Floor Drain Trap Flush', price: 180 },
+    { name: 'Jet Spray / Health Faucet Tightening', price: 120 },
+  ],
+  ELECTRICAL: [
+    { name: 'Additional Switch / Plug Socket Fix', price: 120 },
+    { name: 'Extra Ceiling LED / Bulb Holder Fix', price: 140 },
+    { name: 'MCB / Earthing Continuity Check', price: 160 },
+  ],
+  APPLIANCE_HVAC: [
+    { name: 'Outdoor Condenser Jet Rinse', price: 220 },
+    { name: 'RO TDS Calibration & Tank Clean', price: 200 },
+    { name: 'Drain Pipe Extension / De-Clogging', price: 180 },
+  ],
+  CARPENTRY: [
+    { name: 'Extra Cabinet Hinge Adjustment', price: 150 },
+    { name: 'Extra Drawer Track Lubrication & Alignment', price: 170 },
+    { name: 'Door Stopper / Tower Bolt Tightening', price: 120 },
+  ],
+};
+
 // GET /api/services
 router.get('/', async (req, res) => {
   try {
@@ -42,10 +66,12 @@ router.get('/', async (req, res) => {
       filter.tradeRole = req.query.tradeRole;
     }
     const services = await ServiceCatalog.find(filter).sort({ tradeRole: 1, fixedPrice: 1 });
-    return res.json({ services, tradeRules: TRADE_RULES });
+    return res.json({ services, tradeRules: TRADE_RULES, extraWorkCatalog: EXTRA_WORK_CATALOG });
   } catch (err) {
     return res.status(500).json({ message: 'Failed to load service catalog' });
   }
 });
 
 module.exports = router;
+module.exports.TRADE_RULES = TRADE_RULES;
+module.exports.EXTRA_WORK_CATALOG = EXTRA_WORK_CATALOG;

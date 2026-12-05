@@ -1,4 +1,5 @@
 const TOKEN_KEY = 'fixflow_jwt_token';
+export const API_BASE = '';
 
 export function getStoredToken() {
   return localStorage.getItem(TOKEN_KEY) || '';

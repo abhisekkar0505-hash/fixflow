@@ -179,6 +179,8 @@ export async function seedMongoDatabase(servicesTemplate) {
       address: homeownerPro.addressLabel,
     },
     status: 'COMPLETED',
+    completedAt: new Date(Date.now() - 86400000 * 3 + 3600000),
+    locationSharingActive: false,
     scopeAcceptedByCustomer: true,
     basePrice,
     discountAmount,
@@ -186,8 +188,9 @@ export async function seedMongoDatabase(servicesTemplate) {
     pendingAddOn: null,
     totalAmount,
     paymentStatus: 'RELEASED_TO_TECH',
-    otpHash,
-    otpPlainForOwner: otpPlain,
+    otpHash: null,
+    otpPlainForOwner: null,
+    otpInvalidated: true,
     otpAttempts: 1,
     rating: 5,
     ratingComment: 'Clean foam wash and zero mess. Preventive Pro log updated!',
@@ -223,6 +226,43 @@ export async function seedMongoDatabase(servicesTemplate) {
   return { usersCount: 7, servicesCount: createdServices.length, adminId: admin._id };
 }
 
+export function sanitizeMongoBooking(rawObj, viewerUser) {
+  const obj = { ...rawObj };
+  const ownerId = obj.homeownerId?._id ? obj.homeownerId._id.toString() : String(obj.homeownerId);
+  const techId = obj.technicianId?._id
+    ? obj.technicianId._id.toString()
+    : obj.technicianId
+    ? String(obj.technicianId)
+    : null;
+  const viewerId = viewerUser?._id ? viewerUser._id.toString() : '';
+  const isOwner = Boolean(viewerId && viewerId === ownerId);
+  const isAssignedTech = Boolean(viewerId && techId && viewerId === techId);
+  const isActive = !['COMPLETED', 'CANCELLED'].includes(obj.status);
+
+  delete obj.otpHash;
+  if (!isOwner || !isActive || obj.otpInvalidated) {
+    delete obj.otpPlainForOwner;
+  }
+
+  if (!isOwner && obj.homeownerId && typeof obj.homeownerId === 'object') {
+    const cleanOwner = { ...obj.homeownerId };
+    delete cleanOwner.location;
+    obj.homeownerId = cleanOwner;
+  }
+
+  if (!obj.locationSharingActive || !isActive || (!isOwner && !isAssignedTech)) {
+    delete obj.userLiveLocation;
+    if (!isOwner && obj.serviceLocation && !isAssignedTech && viewerUser?.role !== 'admin') {
+      obj.serviceLocation = {
+        type: 'Point',
+        address: obj.serviceLocation.address,
+      };
+    }
+  }
+
+  return obj;
+}
+
 export async function formatMongoBooking(bookingId, viewerUser) {
   const doc = await Booking.findById(bookingId)
     .select('+otpPlainForOwner')
@@ -235,14 +275,7 @@ export async function formatMongoBooking(bookingId, viewerUser) {
     .populate('serviceId');
 
   if (!doc) return null;
-  const obj = doc.toObject();
-  const ownerId = obj.homeownerId?._id ? obj.homeownerId._id.toString() : String(obj.homeownerId);
-  const viewerId = viewerUser?._id ? viewerUser._id.toString() : '';
-  delete obj.otpHash;
-  if (viewerId !== ownerId) {
-    delete obj.otpPlainForOwner;
-  }
-  return obj;
+  return sanitizeMongoBooking(doc.toObject(), viewerUser);
 }
 
 export { User, ServiceCatalog, Booking };

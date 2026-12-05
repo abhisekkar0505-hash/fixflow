@@ -14,7 +14,10 @@ import HomeownerPortal from './components/HomeownerPortal';
 import WorkerDashboard from './components/WorkerDashboard';
 import AdminDashboard from './components/AdminDashboard';
 
-const VALID_PATHS = ['/', '/book', '/how-it-works', '/worker', '/admin'];
+import CustomProblemPage from './components/CustomProblemPage';
+import BookingHistoryPage from './components/BookingHistoryPage';
+
+const VALID_PATHS = ['/', '/book', '/custom-problem', '/history', '/how-it-works', '/worker', '/admin'];
 
 function normalizePath(pathname) {
   return VALID_PATHS.includes(pathname) ? pathname : '/';
@@ -28,6 +31,8 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [services, setServices] = useState([]);
   const [tradeRules, setTradeRules] = useState([]);
+  const [extraWorkCatalog, setExtraWorkCatalog] = useState({});
+  const [customPrefill, setCustomPrefill] = useState(null);
   const [bookings, setBookings] = useState([]);
   const [availableJobs, setAvailableJobs] = useState([]);
   const [assignedBookings, setAssignedBookings] = useState([]);
@@ -79,6 +84,7 @@ export default function App() {
     const res = await apiRequest('/api/services');
     setServices(res.services || []);
     setTradeRules(res.tradeRules || []);
+    setExtraWorkCatalog(res.extraWorkCatalog || {});
   }, []);
 
   const refreshRoleData = useCallback(async (activeUser) => {
@@ -190,6 +196,20 @@ export default function App() {
       timeout: 4000,
     });
     socketRef.current = socket;
+
+    socket.on('user_location_update', (payload) => {
+      if (!payload?.bookingId || !payload?.userLiveLocation) return;
+      setBookings((prev) =>
+        prev.map((b) =>
+          b._id === payload.bookingId ? { ...b, userLiveLocation: payload.userLiveLocation } : b
+        )
+      );
+      setAssignedBookings((prev) =>
+        prev.map((b) =>
+          b._id === payload.bookingId ? { ...b, userLiveLocation: payload.userLiveLocation } : b
+        )
+      );
+    });
 
     socket.on('connect', () => setSocketConnected(true));
     socket.on('disconnect', () => setSocketConnected(false));
@@ -364,6 +384,71 @@ export default function App() {
         ).length
       : 0;
 
+  // Real browser watchPosition streaming while homeowner has active bookings with live sharing enabled
+  const activeLiveBookingIds =
+    user?.role === 'homeowner'
+      ? bookings
+          .filter(
+            (b) =>
+              b.locationSharingActive &&
+              ['REQUESTED', 'ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING'].includes(b.status)
+          )
+          .map((b) => b._id)
+          .join(',')
+      : '';
+
+  useEffect(() => {
+    if (!activeLiveBookingIds || !navigator?.geolocation) return;
+    const ids = activeLiveBookingIds.split(',').filter(Boolean);
+    if (ids.length === 0) return;
+
+    let lastSentAt = 0;
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const now = Date.now();
+        if (now - lastSentAt < 10000) return;
+        lastSentAt = now;
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        ids.forEach((id) => {
+          apiRequest(`/api/bookings/${id}/live-location`, {
+            method: 'PATCH',
+            body: { lat, lng },
+          }).catch(() => {});
+        });
+      },
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 }
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [activeLiveBookingIds]);
+
+  function handleBookAgain(booking) {
+    if (booking.isCustom) {
+      setCustomPrefill({
+        tradeRole: booking.tradeRole,
+        customTitle: booking.customTitle,
+        customDescription: booking.customDescription,
+        additionalInstructions: booking.additionalInstructions || '',
+      });
+      navigate('/custom-problem');
+      return;
+    }
+    const targetId = booking.serviceId?._id || booking.serviceId;
+    const matched =
+      services.find((s) => s._id === targetId) ||
+      services.find((s) => s.title === booking.serviceId?.title) ||
+      services.find((s) => s.tradeRole === booking.tradeRole);
+    if (matched) {
+      setBookingModalService(matched);
+    } else {
+      navigate('/book');
+    }
+  }
+
   function renderMainContent() {
     if (loading || !user) {
       return (
@@ -393,6 +478,41 @@ export default function App() {
       return <HowItWorksPage tradeRules={tradeRules} onNavigate={navigate} />;
     }
 
+    if (currentPath === '/custom-problem') {
+      return (
+        <div className="px-4 py-6">
+          <CustomProblemPage
+            user={user}
+            extraWorkCatalog={extraWorkCatalog}
+            initialPrefill={customPrefill}
+            onBooked={async () => {
+              setCustomPrefill(null);
+              await refreshRoleData(user);
+            }}
+            onRequireHomeowner={() => handleQuickSwitch('homeowner@fixflow.in', { stayOnPage: true })}
+            notify={notify}
+            navigate={navigate}
+          />
+        </div>
+      );
+    }
+
+    if (currentPath === '/history') {
+      return (
+        <div className="px-4 py-6">
+          <BookingHistoryPage
+            user={user}
+            bookings={bookings}
+            onRefresh={() => refreshRoleData(user)}
+            onBookAgain={handleBookAgain}
+            onOpenActiveTracker={() => navigate('/book')}
+            notify={notify}
+            navigate={navigate}
+          />
+        </div>
+      );
+    }
+
     if (currentPath === '/book') {
       return (
         <HomeownerPortal
@@ -402,10 +522,12 @@ export default function App() {
           bookings={bookings}
           initialTrade={bookInitialTrade}
           onSelectServiceToBook={(svc) => setBookingModalService(svc)}
+          onBookAgain={handleBookAgain}
           onSwitchToHomeowner={() => handleQuickSwitch('homeowner@fixflow.in')}
           onUserUpdated={(u) => setUser(u)}
           onBookingsRefresh={() => refreshRoleData(user)}
           notify={notify}
+          navigate={navigate}
         />
       );
     }
@@ -551,6 +673,7 @@ export default function App() {
 
       <BookingScopeModal
         service={bookingModalService}
+        extraWorkCatalog={extraWorkCatalog}
         user={user}
         onClose={() => setBookingModalService(null)}
         onBooked={async () => {

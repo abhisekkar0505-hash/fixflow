@@ -8,6 +8,9 @@ import {
   UserCheck,
   AlertTriangle,
   Star,
+  PlusCircle,
+  ShieldAlert,
+  CheckCircle2,
 } from 'lucide-react';
 import { apiRequest, JAIPUR_NEIGHBORHOODS } from '../api/client';
 
@@ -18,6 +21,7 @@ const BOOKING_AREA_OPTIONS = [
 
 export default function BookingScopeModal({
   service,
+  extraWorkCatalog = {},
   user,
   onClose,
   onBooked,
@@ -27,10 +31,13 @@ export default function BookingScopeModal({
   const [scopeChecked, setScopeChecked] = useState(false);
   const [selectedLocIdx, setSelectedLocIdx] = useState(0);
   const [liveCoords, setLiveCoords] = useState(null);
+  const [gpsStatus, setGpsStatus] = useState('prompt');
   const [customAddress, setCustomAddress] = useState('B-42, Malviya Nagar, Jaipur');
   const [nearbyLoading, setNearbyLoading] = useState(false);
   const [nearbyData, setNearbyData] = useState(null);
-  const [selectedWorkerId, setSelectedWorkerId] = useState(''); // '' = Auto-Dispatch
+  const [selectedWorkerId, setSelectedWorkerId] = useState('');
+  const [selectedExtras, setSelectedExtras] = useState([]);
+  const [extraWorkNote, setExtraWorkNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const checkNearby = useCallback(
@@ -42,7 +49,6 @@ export default function BookingScopeModal({
           `/api/bookings/check-nearby?tradeRole=${encodeURIComponent(tradeRole)}&lat=${lat}&lng=${lng}`
         );
         setNearbyData(res);
-        // Default to first nearby worker if available so user sees actual worker ready to book
         if (res.nearbyWorkers?.length > 0) {
           setSelectedWorkerId((prev) =>
             res.nearbyWorkers.some((w) => w._id === prev) ? prev : res.nearbyWorkers[0]._id
@@ -60,8 +66,35 @@ export default function BookingScopeModal({
   );
 
   useEffect(() => {
+    if (!navigator?.geolocation) {
+      setGpsStatus('unsupported');
+      return;
+    }
+    let mounted = true;
+    if (navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'geolocation' })
+        .then((res) => {
+          if (!mounted) return;
+          setGpsStatus(res.state);
+          res.onchange = () => {
+            if (mounted) setGpsStatus(res.state);
+          };
+        })
+        .catch(() => {
+          if (mounted) setGpsStatus('prompt');
+        });
+    }
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!service) return;
     setScopeChecked(false);
+    setSelectedExtras([]);
+    setExtraWorkNote('');
     const addr = user?.addressLabel || BOOKING_AREA_OPTIONS[0].label;
     setCustomAddress(addr);
 
@@ -83,34 +116,47 @@ export default function BookingScopeModal({
 
   if (!service) return null;
 
+  const availableExtras = extraWorkCatalog[service.tradeRole] || [];
+  const chosenExtraObjects = availableExtras.filter((e) => selectedExtras.includes(e.name));
+  const extraWorkCharge = chosenExtraObjects.reduce((sum, item) => sum + item.price, 0);
+  const grossSubtotal = service.fixedPrice + extraWorkCharge;
   const isPro = user?.subscriptionPlan === 'preventive_pro';
-  const discount = isPro ? Math.round(service.fixedPrice * 0.15) : 0;
-  const finalTotal = service.fixedPrice - discount;
+  const discount = isPro ? Math.round(grossSubtotal * 0.15) : 0;
+  const finalTotal = Math.max(0, grossSubtotal - discount);
+
   const currentPreset = BOOKING_AREA_OPTIONS[selectedLocIdx] || BOOKING_AREA_OPTIONS[0];
   const activeLat = liveCoords ? liveCoords.lat : currentPreset.lat;
   const activeLng = liveCoords ? liveCoords.lng : currentPreset.lng;
-
   const noNearbyWorkers = nearbyData && nearbyData.withinRangeCount === 0;
+
+  function toggleExtra(name) {
+    setSelectedExtras((prev) =>
+      prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name]
+    );
+  }
 
   function handleDetectGps() {
     if (!navigator.geolocation) {
-      notify?.('Geolocation is not supported in this browser.', 'error');
+      setGpsStatus('unsupported');
+      notify?.('Geolocation is not supported in this browser. Enter your manual address below.', 'error');
       return;
     }
     setNearbyLoading(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        setGpsStatus('granted');
         const lat = Number(pos.coords.latitude.toFixed(5));
         const lng = Number(pos.coords.longitude.toFixed(5));
         setLiveCoords({ lat, lng });
-        setCustomAddress(`Live GPS (${lat}, ${lng})`);
+        setCustomAddress(`GPS Location (${lat}, ${lng})`);
         checkNearby(service.tradeRole, lat, lng);
       },
       (err) => {
         setNearbyLoading(false);
-        notify?.(`Could not get GPS (${err.message}). Choose an area below.`, 'warning');
+        if (err.code === 1) setGpsStatus('denied');
+        notify?.(`Could not get GPS (${err.message}). Choose an area or type your manual address.`, 'warning');
       },
-      { enableHighAccuracy: true, timeout: 8000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   }
 
@@ -129,16 +175,18 @@ export default function BookingScopeModal({
         method: 'POST',
         body: {
           serviceId: service._id,
-          address: customAddress || currentPreset.label,
+          address: customAddress.trim() || currentPreset.label,
           lat: activeLat,
           lng: activeLng,
           scopeAccepted: true,
           preferredTechnicianId: selectedWorkerId || null,
+          requestedExtraWork: chosenExtraObjects,
+          extraWorkNote: extraWorkNote.trim(),
         },
       });
       notify?.(
         selectedWorkerId
-          ? `Booking sent directly to your chosen nearby worker! ₹${finalTotal} held safely in escrow.`
+          ? `Booking sent to your chosen nearby worker! ₹${finalTotal} held safely in escrow.`
           : `Booking confirmed! ₹${finalTotal} held safely in escrow. Alerted ${res.matchedTechniciansCount} nearby worker(s).`
       );
       onBooked?.(res.booking);
@@ -160,10 +208,11 @@ export default function BookingScopeModal({
             </span>
             <h3 className="mt-2 text-xl font-extrabold text-ink">{service.title}</h3>
             <p className="text-xs text-slate-500">
-              Confirm your location, choose a verified nearby worker, and lock work boundaries before booking.
+              Confirm your GPS/address, optionally add extra tasks, pick a nearby worker, and review itemized pricing.
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
           >
@@ -175,9 +224,7 @@ export default function BookingScopeModal({
           {/* Included vs Excluded */}
           <div className="grid gap-4 md:grid-cols-2">
             <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
-              <p className="text-xs font-extrabold uppercase text-emerald-900">
-                ✅ Work Included
-              </p>
+              <p className="text-xs font-extrabold uppercase text-emerald-900">✅ Work Included</p>
               <ul className="mt-2 space-y-1.5 text-xs text-emerald-950">
                 {service.includedTasks.map((t) => (
                   <li key={t} className="flex items-start gap-2">
@@ -189,9 +236,7 @@ export default function BookingScopeModal({
             </div>
 
             <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-4">
-              <p className="text-xs font-extrabold uppercase text-rose-900">
-                ❌ Work NOT Included
-              </p>
+              <p className="text-xs font-extrabold uppercase text-rose-900">❌ Work NOT Included</p>
               <ul className="mt-2 space-y-1.5 text-xs text-rose-950">
                 {service.excludedTasks.map((t) => (
                   <li key={t} className="flex items-start gap-2">
@@ -203,26 +248,96 @@ export default function BookingScopeModal({
             </div>
           </div>
 
+          {/* Additional Work Section */}
+          <div className="rounded-2xl border border-[#E5E2DA] bg-[#FAF9F6] p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="flex items-center gap-1.5 text-xs font-extrabold text-ink">
+                <PlusCircle className="h-3.5 w-3.5 text-pine-700" />
+                <span>Additional Work (Optional)</span>
+              </p>
+              <span className="text-[11px] font-semibold text-slate-500">
+                Configurable rate-card add-ons
+              </span>
+            </div>
+
+            {availableExtras.length > 0 && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {availableExtras.map((extra) => {
+                  const checked = selectedExtras.includes(extra.name);
+                  return (
+                    <label
+                      key={extra.name}
+                      className={`flex cursor-pointer items-center justify-between rounded-xl border p-2.5 text-xs transition ${
+                        checked
+                          ? 'border-pine-600 bg-pine-50/80 text-pine-950'
+                          : 'border-[#DFDCD4] bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleExtra(extra.name)}
+                          className="accent-pine-600"
+                        />
+                        {extra.name}
+                      </span>
+                      <span className="shrink-0 font-extrabold text-pine-700">+₹{extra.price}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                Describe Unlisted Additional Work (Worker assesses & proposes approved quote)
+              </label>
+              <input
+                type="text"
+                value={extraWorkNote}
+                onChange={(e) => setExtraWorkNote(e.target.value)}
+                placeholder="e.g., Also check kitchen sink valve — worker will submit revised quote for your approval"
+                className="w-full rounded-xl border border-[#DFDCD4] bg-white px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+
           {/* Location + Live GPS */}
           <div className="rounded-2xl border border-[#ECE9E1] bg-[#FAF9F6] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="flex items-center gap-1.5 text-xs font-extrabold text-ink">
-                <MapPin className="h-3.5 w-3.5 text-pine-600" />
-                <span>Service Location & Proximity Check (Max 15 km)</span>
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="flex items-center gap-1.5 text-xs font-extrabold text-ink">
+                  <MapPin className="h-3.5 w-3.5 text-pine-600" />
+                  <span>Service Location & Live Sharing</span>
+                </p>
+                {gpsStatus === 'granted' ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                    <CheckCircle2 className="h-3 w-3" /> GPS Enabled
+                  </span>
+                ) : gpsStatus === 'denied' || gpsStatus === 'unsupported' ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                    <ShieldAlert className="h-3 w-3" /> {gpsStatus === 'denied' ? 'GPS Denied' : 'GPS Unavailable'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                    GPS Prompt
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={handleDetectGps}
                 className="inline-flex items-center gap-1 rounded-full bg-pine-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-pine-700"
               >
-                <LocateFixed className="h-3 w-3" /> Use My Live GPS
+                <LocateFixed className="h-3 w-3" /> Detect My Live GPS
               </button>
             </div>
 
             <div className="grid gap-3 md:grid-cols-2">
               <div>
                 <label className="mb-1 block text-[11px] font-bold text-slate-600">
-                  Area / City Pin
+                  Manual Area Fallback / Detected Pin
                 </label>
                 <select
                   value={liveCoords ? 'gps' : selectedLocIdx}
@@ -239,7 +354,7 @@ export default function BookingScopeModal({
                 >
                   {liveCoords && (
                     <option value="gps">
-                      Live GPS ({liveCoords.lat}, {liveCoords.lng})
+                      GPS Pin ({liveCoords.lat}, {liveCoords.lng})
                     </option>
                   )}
                   {BOOKING_AREA_OPTIONS.map((n, idx) => (
@@ -251,7 +366,7 @@ export default function BookingScopeModal({
               </div>
               <div>
                 <label className="mb-1 block text-[11px] font-bold text-slate-600">
-                  Doorstep Address Note
+                  Confirmed Street / Apartment Address
                 </label>
                 <input
                   required
@@ -280,8 +395,8 @@ export default function BookingScopeModal({
                     </p>
                     <p className="mt-0.5">
                       {nearbyData.nearestDistanceMeters !== null
-                        ? `Nearest verified worker is ${(nearbyData.nearestDistanceMeters / 1000).toFixed(1)} km away. Booking is blocked so you don't wait hours. Switch to a Jaipur area or move a worker near your GPS in the Worker Portal.`
-                        : 'No verified online workers are active for this trade right now (if Carpenter, approve KYC in Manager Console first).'}
+                        ? `Nearest verified worker is ${(nearbyData.nearestDistanceMeters / 1000).toFixed(1)} km away. Choose a covered neighborhood or verify/online a worker in this area.`
+                        : 'No verified online workers are active for this trade right now.'}
                     </p>
                   </div>
                 </div>
@@ -356,7 +471,7 @@ export default function BookingScopeModal({
               className="mt-0.5 h-4 w-4 rounded accent-pine-600"
             />
             <span className="text-xs font-semibold leading-relaxed text-amber-950">
-              I agree that the worker will strictly perform ONLY the booked job listed under "Work Included" and will not be asked for free extra work. Any spare parts will be approved inside FixFlow at fixed prices.
+              I agree that the worker will strictly perform the booked job plus any listed/approved Additional Work, and that live GPS sharing stops automatically when the booking finishes.
             </span>
           </label>
 
@@ -367,18 +482,27 @@ export default function BookingScopeModal({
             </div>
           )}
 
-          {/* Price Escrow Summary */}
+          {/* Clear Itemized Price Breakdown */}
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#E5E2DA] bg-[#FAF9F6] p-4">
-            <div className="text-xs text-slate-600">
+            <div className="space-y-0.5 text-xs text-slate-600">
               <p>
-                Base Price: <strong className="text-ink">₹{service.fixedPrice}</strong>
-                {isPro && (
-                  <span className="ml-2 font-bold text-pine-700">
-                    (-₹{discount} Preventive Pro 15% OFF)
-                  </span>
-                )}
+                Main Service: <strong className="text-ink">₹{service.fixedPrice}</strong>
               </p>
-              <p className="mt-0.5 text-[11px] text-slate-500">
+              {extraWorkCharge > 0 && (
+                <p>
+                  Additional Work ({chosenExtraObjects.length} item{chosenExtraObjects.length > 1 ? 's' : ''}):{' '}
+                  <strong className="text-pine-700">+₹{extraWorkCharge}</strong>
+                </p>
+              )}
+              {isPro && (
+                <p className="font-bold text-pine-700">
+                  Preventive Pro 15% OFF: -₹{discount}
+                </p>
+              )}
+              <p className="pt-0.5 text-sm font-extrabold text-ink">
+                Total Estimated Price: ₹{finalTotal}
+              </p>
+              <p className="text-[11px] text-slate-500">
                 Held safely in escrow until Before/After photos + 4-digit Secret Code verification.
               </p>
             </div>

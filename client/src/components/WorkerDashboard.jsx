@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   apiRequest,
+  API_BASE,
   TRADE_META,
   STATUS_META,
   createDemoSnapshotFile,
@@ -37,6 +38,8 @@ export default function WorkerDashboard({
   const [afterFiles, setAfterFiles] = useState({});
   const [otpInputs, setOtpInputs] = useState({});
   const [selectedAddOns, setSelectedAddOns] = useState({});
+  const [quoteDescriptions, setQuoteDescriptions] = useState({});
+  const [quoteAmounts, setQuoteAmounts] = useState({});
   const [disputeReasons, setDisputeReasons] = useState({});
   const [showDisputeBox, setShowDisputeBox] = useState({});
 
@@ -77,22 +80,12 @@ export default function WorkerDashboard({
     }
   }
 
-  async function handleSimulateMoveCloser(booking) {
-    if (!booking.serviceLocation?.coordinates) return;
-    setBusyId(booking._id);
+  async function handleRejectJob(bookingId) {
+    setBusyId(bookingId);
     try {
-      const [homeLng, homeLat] = booking.serviceLocation.coordinates;
-      const [curLng, curLat] = user.location?.coordinates || [75.812, 26.868];
-      const nextLng = curLng + (homeLng - curLng) * 0.55;
-      const nextLat = curLat + (homeLat - curLat) * 0.55;
-
-      const res = await apiRequest('/api/auth/location', {
-        method: 'PATCH',
-        body: { lat: nextLat, lng: nextLng },
-      });
-      onUserUpdated(res.user);
+      await apiRequest(`/api/bookings/${bookingId}/reject`, { method: 'PATCH' });
       await onBookingsRefresh();
-      notify('GPS location moved closer — homeowner map updated in real time!');
+      notify('Job declined and removed from your feed.');
     } catch (err) {
       notify(err.message, 'error');
     } finally {
@@ -100,23 +93,69 @@ export default function WorkerDashboard({
     }
   }
 
-  async function handleArrive(bookingId, demoBypass) {
+  async function handleArrive(bookingId) {
     setBusyId(bookingId);
-    try {
-      const res = await apiRequest(`/api/bookings/${bookingId}/arrive`, {
-        method: 'PATCH',
-        body: { demoBypass },
-      });
-      await onBookingsRefresh();
-      if (demoBypass) {
+    const sendArrival = async (lat, lng) => {
+      try {
+        const res = await apiRequest(`/api/bookings/${bookingId}/arrive`, {
+          method: 'PATCH',
+          body: { lat, lng },
+        });
+        await onBookingsRefresh();
         const meRes = await apiRequest('/api/auth/me');
         onUserUpdated(meRes.user);
+        notify(`Arrival verified within real GPS geofence (${res.distanceMeters}m).`);
+      } catch (err) {
+        notify(err.message, 'error');
+      } finally {
+        setBusyId('');
       }
-      notify(
-        demoBypass
-          ? 'Doorstep GPS simulated! Marked as Arrived.'
-          : `Arrival verified within geofence (${res.distanceMeters}m).`
+    };
+
+    if (navigator?.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          sendArrival(pos.coords.latitude, pos.coords.longitude);
+        },
+        () => {
+          const coords = user?.location?.coordinates;
+          if (coords && coords.length === 2) {
+            sendArrival(coords[1], coords[0]);
+          } else {
+            setBusyId('');
+            notify('Real GPS permission is required or confirm your location above first.', 'error');
+          }
+        },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
       );
+    } else {
+      const coords = user?.location?.coordinates;
+      if (coords && coords.length === 2) {
+        sendArrival(coords[1], coords[0]);
+      } else {
+        setBusyId('');
+        notify('Browser geolocation unavailable.', 'error');
+      }
+    }
+  }
+
+  async function handleProposeRevisedQuote(bookingId) {
+    const description = (quoteDescriptions[bookingId] || '').trim();
+    const price = Number(quoteAmounts[bookingId]);
+    if (!description || !Number.isFinite(price) || price < 50) {
+      notify('Enter a clear description and a valid quote amount (min ₹50).', 'error');
+      return;
+    }
+    setBusyId(bookingId);
+    try {
+      await apiRequest(`/api/bookings/${bookingId}/propose-price`, {
+        method: 'POST',
+        body: { description, price },
+      });
+      setQuoteDescriptions((prev) => ({ ...prev, [bookingId]: '' }));
+      setQuoteAmounts((prev) => ({ ...prev, [bookingId]: '' }));
+      await onBookingsRefresh();
+      notify('Revised quote sent to customer! Waiting for customer approval before work proceeds.');
     } catch (err) {
       notify(err.message, 'error');
     } finally {
@@ -344,43 +383,97 @@ export default function WorkerDashboard({
           </div>
         ) : (
           <div className="mt-4 grid gap-4 md:grid-cols-2">
-            {availableJobs.map((job) => (
-              <div
-                key={job._id}
-                className="flex flex-col justify-between rounded-2xl border-2 border-pine-500/30 bg-pine-50/40 p-4"
-              >
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="rounded-full bg-pine-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
-                      {job.preferredTechnicianId ? 'DIRECTLY BOOKED FOR YOU' : 'NEW JOB ALERT'}
-                    </span>
-                    <span className="text-xs font-bold text-pine-700">
-                      {job.distanceMeters !== undefined
-                        ? job.distanceMeters < 1000
-                          ? `${job.distanceMeters}m away`
-                          : `${(job.distanceMeters / 1000).toFixed(1)} km away`
-                        : 'Nearby'}
-                    </span>
-                  </div>
-                  <h3 className="mt-2 text-base font-extrabold text-ink">{job.serviceId?.title}</h3>
-                  <p className="mt-1 flex items-center gap-1 text-xs text-slate-600">
-                    <MapPin className="h-3.5 w-3.5" /> {job.serviceLocation?.address}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Customer: <strong>{job.homeownerId?.name}</strong> • Fixed Payout:{' '}
-                    <strong className="text-ink">₹{job.totalAmount}</strong>
-                  </p>
-                </div>
-
-                <button
-                  onClick={() => handleAcceptJob(job._id)}
-                  disabled={busyId === job._id}
-                  className="mt-4 w-full rounded-xl bg-ink py-2.5 text-xs font-extrabold text-white transition hover:bg-pine-700 disabled:opacity-60"
+            {availableJobs.map((job) => {
+              const jobTitle = job.isCustom ? job.customTitle : job.serviceId?.title || 'Repair Request';
+              return (
+                <div
+                  key={job._id}
+                  className="flex flex-col justify-between rounded-2xl border-2 border-pine-500/30 bg-pine-50/40 p-4"
                 >
-                  {busyId === job._id ? 'Locking Job...' : `Accept Job (₹${job.totalAmount} Escrow)`}
-                </button>
-              </div>
-            ))}
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded-full bg-pine-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                          {job.preferredTechnicianId ? 'DIRECTLY BOOKED' : 'NEW JOB ALERT'}
+                        </span>
+                        {job.isCustom && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
+                            CUSTOM PROBLEM
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-xs font-bold text-pine-700">
+                        {job.distanceMeters !== undefined
+                          ? job.distanceMeters < 1000
+                            ? `${job.distanceMeters}m away`
+                            : `${(job.distanceMeters / 1000).toFixed(1)} km away`
+                          : 'Nearby'}
+                      </span>
+                    </div>
+                    <h3 className="mt-2 text-base font-extrabold text-ink">{jobTitle}</h3>
+                    <p className="mt-1 flex items-center gap-1 text-xs text-slate-600">
+                      <MapPin className="h-3.5 w-3.5" /> {job.serviceLocation?.address}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Customer: <strong>{job.homeownerId?.name}</strong> • Escrow Value:{' '}
+                      <strong className="text-ink">₹{job.totalAmount}</strong>
+                    </p>
+
+                    {job.isCustom && job.customDescription && (
+                      <div className="mt-2.5 rounded-xl border border-amber-200 bg-white/90 p-2.5 text-xs text-slate-700">
+                        <p className="font-bold text-amber-950">Problem Details:</p>
+                        <p className="mt-0.5">{job.customDescription}</p>
+                        {job.additionalInstructions && (
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            <strong>Note:</strong> {job.additionalInstructions}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {job.customPhotoUrls?.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {job.customPhotoUrls.map((url) => (
+                          <img
+                            key={url}
+                            src={`${API_BASE}${url}`}
+                            alt="Customer issue"
+                            className="h-14 w-16 rounded-lg border border-[#DFDCD4] object-cover"
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {(job.requestedExtraWork?.length > 0 || job.extraWorkNote) && (
+                      <p className="mt-2 text-[11px] font-semibold text-pine-900">
+                        Extra Work:{' '}
+                        {job.requestedExtraWork?.map((e) => e.name).join(', ')}{' '}
+                        {job.extraWorkNote ? `• "${job.extraWorkNote}"` : ''}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="mt-4 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleAcceptJob(job._id)}
+                      disabled={busyId === job._id}
+                      className="flex-1 rounded-xl bg-ink py-2.5 text-xs font-extrabold text-white transition hover:bg-pine-700 disabled:opacity-60"
+                    >
+                      {busyId === job._id ? 'Locking...' : `Accept (₹${job.totalAmount})`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRejectJob(job._id)}
+                      disabled={busyId === job._id}
+                      className="rounded-xl border border-rose-200 bg-white px-4 py-2.5 text-xs font-extrabold text-rose-700 transition hover:bg-rose-50 disabled:opacity-60"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
@@ -413,10 +506,19 @@ export default function WorkerDashboard({
 
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
-                <span className={`inline-block rounded-full border px-3 py-1 text-xs font-bold ${statusInfo.color}`}>
-                  {statusInfo.label}
-                </span>
-                <h2 className="mt-2 text-xl font-extrabold text-ink">{booking.serviceId?.title}</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`inline-block rounded-full border px-3 py-1 text-xs font-bold ${statusInfo.color}`}>
+                    {statusInfo.label}
+                  </span>
+                  {booking.isCustom && (
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-900">
+                      Custom Problem Request
+                    </span>
+                  )}
+                </div>
+                <h2 className="mt-2 text-xl font-extrabold text-ink">
+                  {booking.isCustom ? booking.customTitle : booking.serviceId?.title || 'Service Booking'}
+                </h2>
                 <p className="text-xs text-slate-600">
                   Customer: <strong>{booking.homeownerId?.name}</strong> ({booking.homeownerId?.phone}) •{' '}
                   {booking.serviceLocation?.address}
@@ -428,67 +530,95 @@ export default function WorkerDashboard({
               </div>
             </div>
 
+            {/* Custom Description / Extra Work Banner */}
+            {(booking.isCustom || booking.requestedExtraWork?.length > 0 || booking.extraWorkNote) && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-xs space-y-2">
+                {booking.isCustom && (
+                  <>
+                    <p className="font-extrabold text-amber-950">Customer Custom Problem Details</p>
+                    <p className="text-slate-800">{booking.customDescription}</p>
+                    {booking.additionalInstructions && (
+                      <p className="text-slate-700">
+                        <strong>Instructions:</strong> {booking.additionalInstructions}
+                      </p>
+                    )}
+                    {booking.customPhotoUrls?.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {booking.customPhotoUrls.map((url) => (
+                          <img
+                            key={url}
+                            src={`${API_BASE}${url}`}
+                            alt="Uploaded customer issue"
+                            className="h-20 w-24 rounded-xl border border-amber-200 object-cover"
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+                {booking.requestedExtraWork?.length > 0 && (
+                  <p className="font-semibold text-pine-900">
+                    ✅ Pre-Booked Additional Work:{' '}
+                    {booking.requestedExtraWork.map((e) => `${e.name} (+₹${e.price})`).join(', ')}
+                  </p>
+                )}
+                {booking.extraWorkNote && (
+                  <p className="text-slate-800">
+                    <strong>Additional Assessment Note:</strong> {booking.extraWorkNote}
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Scope Reminder Grid */}
-            <div className="grid gap-3 md:grid-cols-2">
-              <div className="rounded-2xl bg-emerald-50/60 p-3.5 text-xs">
-                <p className="font-extrabold text-emerald-900">✅ Authorized Work</p>
-                <ul className="mt-1.5 space-y-1 text-emerald-950">
-                  {booking.serviceId?.includedTasks?.map((t) => (
-                    <li key={t} className="flex items-start gap-1.5">
-                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                      <span>{t}</span>
-                    </li>
-                  ))}
-                </ul>
+            {!booking.isCustom && booking.serviceId && (
+              <div className="grid gap-3 md:grid-cols-2">
+                <div className="rounded-2xl bg-emerald-50/60 p-3.5 text-xs">
+                  <p className="font-extrabold text-emerald-900">✅ Authorized Work</p>
+                  <ul className="mt-1.5 space-y-1 text-emerald-950">
+                    {booking.serviceId.includedTasks?.map((t) => (
+                      <li key={t} className="flex items-start gap-1.5">
+                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                        <span>{t}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="rounded-2xl bg-rose-50/60 p-3.5 text-xs">
+                  <p className="font-extrabold text-rose-900">❌ Strictly Refused</p>
+                  <ul className="mt-1.5 space-y-1 text-rose-950">
+                    {booking.serviceId.excludedTasks?.map((t) => (
+                      <li key={t} className="flex items-start gap-1.5">
+                        <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                        <span>{t}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               </div>
-              <div className="rounded-2xl bg-rose-50/60 p-3.5 text-xs">
-                <p className="font-extrabold text-rose-900">❌ Strictly Refused</p>
-                <ul className="mt-1.5 space-y-1 text-rose-950">
-                  {booking.serviceId?.excludedTasks?.map((t) => (
-                    <li key={t} className="flex items-start gap-1.5">
-                      <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
-                      <span>{t}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
+            )}
 
             <div className="grid gap-6 lg:grid-cols-12">
               {/* Left Action Stepper */}
               <div className="space-y-4 lg:col-span-6">
-                {/* STEP 1: GEOFENCE ARRIVAL */}
+                {/* STEP 1: REAL GPS GEOFENCE ARRIVAL */}
                 {booking.status === 'ASSIGNED' && (
                   <div className="space-y-3 rounded-2xl border border-sky-200 bg-sky-50/60 p-4">
                     <h3 className="text-sm font-extrabold text-ink">
-                      Step 1: Travel & Geofence Arrival Gate (&le; 100m)
+                      Step 1: Travel & Live GPS Arrival Check (&le; 150m)
                     </h3>
                     <p className="text-xs text-slate-600">
-                      You cannot mark arrival while far away. Move closer on the map or use the laptop test button below.
+                      Use the interactive map &ldquo;Navigate to Customer&rdquo; button to reach the doorstep, then verify your live GPS coordinates below.
                     </p>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        onClick={() => handleSimulateMoveCloser(booking)}
-                        disabled={busyId === booking._id}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-white px-3.5 py-2 text-xs font-bold text-sky-900 hover:bg-sky-50"
-                      >
-                        <Navigation className="h-3.5 w-3.5" /> Move GPS Closer on Map
-                      </button>
-                      <button
-                        onClick={() => handleArrive(booking._id, false)}
-                        disabled={busyId === booking._id}
-                        className="rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-900"
-                      >
-                        I Have Arrived (Check Real GPS)
-                      </button>
-                      <button
-                        onClick={() => handleArrive(booking._id, true)}
-                        disabled={busyId === booking._id}
-                        className="rounded-xl bg-pine-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-pine-700"
-                      >
-                        📍 Pretend I Am at the Door
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleArrive(booking._id)}
+                      disabled={busyId === booking._id}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-pine-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-pine-700 disabled:opacity-60"
+                    >
+                      <Navigation className="h-3.5 w-3.5" />
+                      {busyId === booking._id ? 'Verifying Real GPS...' : 'Verify Live GPS & Mark Arrived'}
+                    </button>
                   </div>
                 )}
 
@@ -529,11 +659,61 @@ export default function WorkerDashboard({
                   </div>
                 )}
 
+                {/* PROPOSE REVISED QUOTE (Also available immediately upon arrival or during work) */}
+                {['ARRIVED', 'IN_PROGRESS'].includes(booking.status) && (
+                  <div className="rounded-2xl border border-[#E3E0D8] bg-[#FAF9F6] p-4 space-y-2.5">
+                    <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-ink">
+                      <PlusCircle className="h-4 w-4 text-amber-600" />
+                      Propose Revised Quote (Extra / Custom Work Assessment)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      If extra repairs or custom parts are needed after inspection, propose a transparent amount. Work cannot proceed until the customer approves in-app.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="text"
+                        value={quoteDescriptions[booking._id] || ''}
+                        onChange={(e) =>
+                          setQuoteDescriptions((prev) => ({ ...prev, [booking._id]: e.target.value }))
+                        }
+                        placeholder="Work description (e.g., Concealed valve kit replacement)"
+                        className="min-w-[180px] flex-1 rounded-xl border border-[#DFDCD4] bg-white px-3 py-1.5 text-xs"
+                      />
+                      <input
+                        type="number"
+                        min={50}
+                        value={quoteAmounts[booking._id] || ''}
+                        onChange={(e) =>
+                          setQuoteAmounts((prev) => ({ ...prev, [booking._id]: e.target.value }))
+                        }
+                        placeholder="₹ Amount"
+                        className="w-24 rounded-xl border border-[#DFDCD4] bg-white px-3 py-1.5 text-xs font-bold"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleProposeRevisedQuote(booking._id)}
+                        disabled={busyId === booking._id}
+                        className="rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-amber-700"
+                      >
+                        Send Quote
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {booking.status === 'ADDON_PENDING' && booking.pendingAddOn && (
+                  <div className="rounded-2xl border border-orange-300 bg-orange-50 p-4 text-xs font-bold text-orange-950">
+                    ⏳ Waiting for customer approval on: {booking.pendingAddOn.name} (+₹
+                    {booking.pendingAddOn.price}). Do not perform extra work until approved in-app.
+                  </div>
+                )}
+
                 {/* STEP 3: SPARE PARTS + AFTER PHOTO + 4-DIGIT OTP OR DISPUTE */}
                 {(booking.status === 'IN_PROGRESS' || booking.status === 'ADDON_PENDING') && (
                   <div className="space-y-4">
-                    {/* Spare Parts Rate Card */}
-                    <div className="rounded-2xl border border-[#E3E0D8] bg-[#FAF9F6] p-4">
+                    {/* Approved Spare Parts Rate Card */}
+                    {allowedAddOns.length > 0 && (
+                      <div className="rounded-2xl border border-[#E3E0D8] bg-[#FAF9F6] p-4">
                       <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-ink">
                         <Wrench className="h-4 w-4 text-pine-600" />
                         Approved Spare Parts Rate Card (No Cash Haggling)
@@ -571,6 +751,7 @@ export default function WorkerDashboard({
                         </div>
                       )}
                     </div>
+                    )}
 
                     {/* Complete Job with After Photo + 4-Digit Secret Code */}
                     <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4">
@@ -711,10 +892,17 @@ export default function WorkerDashboard({
               {/* Right Map & Chat */}
               <div className="space-y-4 lg:col-span-6">
                 <LiveMap
-                  homeCoords={booking.serviceLocation?.coordinates}
+                  homeCoords={
+                    booking.userLiveLocation?.coordinates?.length === 2
+                      ? booking.userLiveLocation.coordinates
+                      : booking.serviceLocation?.coordinates
+                  }
                   techCoords={user.location?.coordinates}
                   homeLabel={booking.serviceLocation?.address}
                   techLabel={`${user.name} (You)`}
+                  locationSharingActive={booking.locationSharingActive !== false}
+                  userLiveUpdatedAt={booking.userLiveLocation?.updatedAt}
+                  showNavigateButton={true}
                   heightClass="h-56"
                 />
                 <JobChat booking={booking} currentUser={user} onBookingUpdated={onBookingsRefresh} />
@@ -732,7 +920,7 @@ export default function WorkerDashboard({
             {completedJobs.map((b) => (
               <div key={b._id} className="flex items-center justify-between py-3 text-xs">
                 <div>
-                  <p className="font-bold text-ink">{b.serviceId?.title}</p>
+                  <p className="font-bold text-ink">{b.isCustom ? b.customTitle : b.serviceId?.title}</p>
                   <p className="text-slate-500">
                     Customer: {b.homeownerId?.name} • {b.serviceLocation?.address}
                   </p>

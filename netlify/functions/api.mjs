@@ -14,6 +14,39 @@ const JWT_SECRET =
   process.env.JWT_SECRET ||
   'fixflow_jaipur_super_secret_key_2026';
 
+const MAX_ARRIVAL_METERS = 150;
+const CUSTOM_VISIT_BASE_FEE = 199;
+
+const EXTRA_WORK_CATALOG = {
+  PLUMBING: [
+    { name: 'Additional Tap / Angle Valve Repair', price: 150 },
+    { name: 'Extra Sink / Floor Drain Trap Flush', price: 180 },
+    { name: 'Jet Spray / Health Faucet Tightening', price: 120 },
+  ],
+  ELECTRICAL: [
+    { name: 'Additional Switch / Plug Socket Fix', price: 120 },
+    { name: 'Extra Ceiling LED / Bulb Holder Fix', price: 140 },
+    { name: 'MCB / Earthing Continuity Check', price: 160 },
+  ],
+  APPLIANCE_HVAC: [
+    { name: 'Outdoor Condenser Jet Rinse', price: 220 },
+    { name: 'RO TDS Calibration & Tank Clean', price: 200 },
+    { name: 'Drain Pipe Extension / De-Clogging', price: 180 },
+  ],
+  CARPENTRY: [
+    { name: 'Extra Cabinet Hinge Adjustment', price: 150 },
+    { name: 'Extra Drawer Track Lubrication & Alignment', price: 170 },
+    { name: 'Door Stopper / Tower Bolt Tightening', price: 120 },
+  ],
+};
+
+function resolveExtraWorkItems(tradeRole, rawItems) {
+  const catalog = EXTRA_WORK_CATALOG[tradeRole] || [];
+  if (!Array.isArray(rawItems) || rawItems.length === 0) return [];
+  const chosenNames = new Set(rawItems.map((i) => (typeof i === 'string' ? i : i?.name)));
+  return catalog.filter((item) => chosenNames.has(item.name));
+}
+
 const TRADE_RULES = [
   {
     tradeRole: 'PLUMBING',
@@ -456,8 +489,6 @@ async function buildSeedState() {
 
   const services = SERVICES_TEMPLATE.map((s) => ({ ...s, _id: newId() }));
   const acService = services.find((s) => s.tradeRole === 'APPLIANCE_HVAC');
-  const otpPlain = '4829';
-  const otpHash = await bcrypt.hash(otpPlain, 8);
   const basePrice = acService.fixedPrice;
   const discountAmount = Math.round(basePrice * 0.15);
   const totalAmount = basePrice - discountAmount;
@@ -467,24 +498,37 @@ async function buildSeedState() {
     _id: newId(),
     homeownerId: homeownerPro._id,
     technicianId: applianceTech._id,
+    rejectedByTechnicianIds: [],
     serviceId: acService._id,
     tradeRole: acService.tradeRole,
+    isCustom: false,
+    customTitle: '',
+    customDescription: '',
+    additionalInstructions: '',
+    customPhotoUrls: [],
     serviceLocation: {
       type: 'Point',
       coordinates: homeownerPro.location.coordinates,
       address: homeownerPro.addressLabel,
     },
+    userLiveLocation: null,
+    locationSharingActive: false,
     status: 'COMPLETED',
     scopeAcceptedByCustomer: true,
     basePrice,
+    requestedExtraWork: [],
+    extraWorkNote: '',
+    extraWorkCharge: 0,
     discountAmount,
     approvedAddOns: [],
     pendingAddOn: null,
     totalAmount,
     paymentStatus: 'RELEASED_TO_TECH',
-    otpHash,
-    otpPlainForOwner: otpPlain,
+    otpHash: null,
+    otpPlainForOwner: null,
+    otpInvalidated: true,
     otpAttempts: 1,
+    completedAt: new Date(threeDaysAgo.getTime() + 3600000).toISOString(),
     beforePhotoUrl: null,
     afterPhotoUrl: null,
     scopeRefusalFlag: false,
@@ -583,6 +627,14 @@ function getAuthUser(req, db) {
   }
 }
 
+const ACTIVE_LIVE_LOCATION_STATUSES = [
+  'REQUESTED',
+  'ASSIGNED',
+  'ARRIVED',
+  'IN_PROGRESS',
+  'ADDON_PENDING',
+];
+
 function populateBooking(booking, db, viewerUser) {
   const homeowner = db.users.find((u) => u._id === booking.homeownerId);
   const technician = booking.technicianId
@@ -591,7 +643,16 @@ function populateBooking(booking, db, viewerUser) {
   const preferredTech = booking.preferredTechnicianId
     ? db.users.find((u) => u._id === booking.preferredTechnicianId)
     : null;
-  const service = db.services.find((s) => s._id === booking.serviceId) || null;
+  const service = booking.serviceId ? db.services.find((s) => s._id === booking.serviceId) || null : null;
+
+  const viewerId = viewerUser?._id || '';
+  const isOwner = Boolean(viewerUser && viewerUser.role === 'homeowner' && viewerId === booking.homeownerId);
+  const isAssignedTech = Boolean(viewerUser && viewerUser.role === 'technician' && viewerId === booking.technicianId);
+  const isAdmin = Boolean(viewerUser && viewerUser.role === 'admin');
+  const isActive = ACTIVE_LIVE_LOCATION_STATUSES.includes(booking.status);
+
+  const canSeeLiveLocation =
+    Boolean(booking.locationSharingActive) && isActive && (isOwner || isAssignedTech);
 
   const out = {
     ...booking,
@@ -603,7 +664,7 @@ function populateBooking(booking, db, viewerUser) {
           phone: homeowner.phone,
           subscriptionPlan: homeowner.subscriptionPlan,
           addressLabel: homeowner.addressLabel,
-          location: homeowner.location,
+          ...(isOwner ? { location: homeowner.location } : {}),
         }
       : null,
     technicianId: technician
@@ -634,8 +695,23 @@ function populateBooking(booking, db, viewerUser) {
   };
 
   delete out.otpHash;
-  if (!viewerUser || viewerUser._id !== booking.homeownerId) {
+  if (!isOwner || booking.otpInvalidated || !isActive) {
     delete out.otpPlainForOwner;
+  }
+
+  if (!canSeeLiveLocation) {
+    out.userLiveLocation = null;
+    if (!isOwner && !isAssignedTech && !isAdmin && out.serviceLocation) {
+      out.serviceLocation = {
+        type: 'Point',
+        address: out.serviceLocation.address || 'Nearby Area',
+      };
+    } else if (!isActive && out.serviceLocation && isAssignedTech) {
+      out.serviceLocation = {
+        type: 'Point',
+        address: out.serviceLocation.address || 'Customer Address',
+      };
+    }
   }
   return out;
 }
@@ -693,6 +769,7 @@ export default async (req) => {
         method,
         jwtSecret: JWT_SECRET,
         tradeRules: TRADE_RULES,
+        extraWorkCatalog: EXTRA_WORK_CATALOG,
         servicesTemplate: SERVICES_TEMPLATE,
         haversineDistanceMeters,
         saveUploadFile,
@@ -716,7 +793,7 @@ export default async (req) => {
         tradeRole && tradeRole !== 'ALL'
           ? db.services.filter((s) => s.tradeRole === tradeRole)
           : db.services;
-      return json({ services, tradeRules: TRADE_RULES });
+      return json({ services, tradeRules: TRADE_RULES, extraWorkCatalog: EXTRA_WORK_CATALOG });
     }
 
     // Demo Quick Login
@@ -951,6 +1028,7 @@ export default async (req) => {
               (b) =>
                 b.status === 'REQUESTED' &&
                 b.tradeRole === user.tradeRole &&
+                !(b.rejectedByTechnicianIds || []).includes(user._id) &&
                 (!b.preferredTechnicianId || b.preferredTechnicianId === user._id)
             )
             .map((b) => {
@@ -969,10 +1047,193 @@ export default async (req) => {
       return json({ bookings });
     }
 
-    // Bookings: CREATE (with 15km proximity enforcement + optional preferred worker)
+    // Bookings: GET single (strict RBAC: only owner, assigned tech, or admin)
+    const singleBookingMatch = pathname.match(/^\/api\/bookings\/([^/]+)$/);
+    if (method === 'GET' && singleBookingMatch) {
+      const { db } = await getDb();
+      const user = getAuthUser(req, db);
+      if (!user) return json({ message: 'Authentication required' }, 401);
+      const booking = db.bookings.find((b) => b._id === singleBookingMatch[1]);
+      if (!booking) return json({ message: 'Booking not found' }, 404);
+      const isOwner = user.role === 'homeowner' && booking.homeownerId === user._id;
+      const isAssignedTech = user.role === 'technician' && booking.technicianId === user._id;
+      const isAdmin = user.role === 'admin';
+      if (!isOwner && !isAssignedTech && !isAdmin) {
+        return json({ message: 'Access forbidden: you do not have permission to view this booking.' }, 403);
+      }
+      return json({ booking: populateBooking(booking, db, user) });
+    }
+
+    // Bookings: CREATE CUSTOM PROBLEM (optional up to 3 photos)
+    if (method === 'POST' && pathname === '/api/bookings/custom') {
+      const fd = await req.formData();
+      const tradeRole = String(fd.get('tradeRole') || '').trim();
+      const customTitle = String(fd.get('customTitle') || '').trim();
+      const customDescription = String(fd.get('customDescription') || '').trim();
+      const additionalInstructions = String(fd.get('additionalInstructions') || '').trim();
+      const address = String(fd.get('address') || '').trim();
+      const lat = fd.get('lat');
+      const lng = fd.get('lng');
+      const scopeAccepted = String(fd.get('scopeAccepted') || '') === 'true';
+      const preferredTechnicianId = String(fd.get('preferredTechnicianId') || '').trim();
+      const requestedExtraRaw = fd.get('requestedExtraWork') || fd.get('extraWorkItems');
+      const extraWorkNote = String(fd.get('extraWorkNote') || '').trim();
+
+      if (!scopeAccepted) {
+        return json(
+          { message: 'You must tick the Scope-Lock agreement confirming the assessment & scope terms.' },
+          400
+        );
+      }
+      if (!['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'].includes(tradeRole)) {
+        return json({ message: 'Please choose a valid trade category for your custom problem.' }, 400);
+      }
+      if (!customTitle || customDescription.length < 10) {
+        return json(
+          { message: 'Please provide a problem title and a clear description (at least 10 characters).' },
+          400
+        );
+      }
+
+      const photoFiles = fd.getAll('photos').filter((f) => f && typeof f.arrayBuffer === 'function' && f.size > 0);
+      if (photoFiles.length > 3) {
+        return json({ message: 'You can upload up to 3 problem photos.' }, 400);
+      }
+      const customPhotoUrls = [];
+      for (const file of photoFiles) {
+        customPhotoUrls.push(await saveUploadFile(file));
+      }
+
+      let parsedExtra = [];
+      if (requestedExtraRaw) {
+        try {
+          parsedExtra = JSON.parse(String(requestedExtraRaw));
+        } catch {
+          parsedExtra = [];
+        }
+      }
+
+      const otpPlain = String(Math.floor(1000 + Math.random() * 9000));
+      const otpHash = await bcrypt.hash(otpPlain, 8);
+
+      const res = await mutateDb((db) => {
+        const user = getAuthUser(req, db);
+        if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+        if (user.role !== 'homeowner') {
+          return { abort: true, status: 403, message: 'Only homeowners can create custom bookings.' };
+        }
+        const coords = [
+          Number.isFinite(Number(lng)) ? Number(lng) : user.location.coordinates[0],
+          Number.isFinite(Number(lat)) ? Number(lat) : user.location.coordinates[1],
+        ];
+        const cleanAddress = address || user.addressLabel || 'Location confirmed';
+
+        const allTradeTechs = db.users.filter(
+          (u) => u.role === 'technician' && u.tradeRole === tradeRole && u.isVerified && u.isOnline
+        );
+        const nearbyTechs = allTradeTechs.filter(
+          (t) => haversineDistanceMeters(t.location.coordinates, coords) <= 15000
+        );
+        if (nearbyTechs.length === 0) {
+          const nearestMeters = allTradeTechs
+            .map((t) => haversineDistanceMeters(t.location.coordinates, coords))
+            .sort((a, b) => a - b)[0];
+          const distText = Number.isFinite(nearestMeters)
+            ? `Nearest verified worker is ${(nearestMeters / 1000).toFixed(1)} km away (limit: 15 km).`
+            : 'No verified online workers are currently available in this trade.';
+          return {
+            abort: true,
+            status: 400,
+            message: `Cannot book custom request: No verified ${tradeRole} worker is nearby your location. ${distText}`,
+          };
+        }
+
+        let chosenTech = null;
+        if (preferredTechnicianId) {
+          chosenTech = nearbyTechs.find((t) => t._id === preferredTechnicianId);
+          if (!chosenTech) {
+            return {
+              abort: true,
+              status: 400,
+              message: 'The selected worker is offline, unverified, or more than 15 km away.',
+            };
+          }
+        }
+
+        const resolvedExtras = resolveExtraWorkItems(tradeRole, parsedExtra);
+        const extraWorkCharge = resolvedExtras.reduce((sum, item) => sum + item.price, 0);
+        const basePrice = CUSTOM_VISIT_BASE_FEE;
+        const grossSubtotal = basePrice + extraWorkCharge;
+        const discountAmount = user.subscriptionPlan === 'preventive_pro' ? Math.round(grossSubtotal * 0.15) : 0;
+        const totalAmount = Math.max(0, grossSubtotal - discountAmount);
+        const now = new Date().toISOString();
+
+        const booking = {
+          _id: newId(),
+          homeownerId: user._id,
+          technicianId: null,
+          rejectedByTechnicianIds: [],
+          preferredTechnicianId: chosenTech ? chosenTech._id : null,
+          serviceId: null,
+          tradeRole,
+          isCustom: true,
+          customTitle,
+          customDescription,
+          additionalInstructions,
+          customPhotoUrls,
+          serviceLocation: { type: 'Point', coordinates: coords, address: cleanAddress },
+          userLiveLocation: { coordinates: coords, updatedAt: now },
+          locationSharingActive: true,
+          status: 'REQUESTED',
+          scopeAcceptedByCustomer: true,
+          basePrice,
+          requestedExtraWork: resolvedExtras,
+          extraWorkNote,
+          extraWorkCharge,
+          discountAmount,
+          approvedAddOns: [],
+          pendingAddOn: null,
+          totalAmount,
+          paymentStatus: 'HELD_IN_ESCROW',
+          otpHash,
+          otpPlainForOwner: otpPlain,
+          otpInvalidated: false,
+          otpAttempts: 0,
+          beforePhotoUrl: null,
+          afterPhotoUrl: null,
+          scopeRefusalFlag: false,
+          disputeReason: '',
+          disputeResolvedNote: '',
+          rating: null,
+          ratingComment: '',
+          ratingQuarantined: false,
+          completedAt: null,
+          messages: [],
+          timeline: [
+            {
+              label: `Custom Problem request "${customTitle}" placed (₹${totalAmount} held in escrow)`,
+              at: now,
+            },
+          ],
+          createdAt: now,
+        };
+        db.bookings.push(booking);
+
+        const matchedTechniciansCount = chosenTech ? 1 : nearbyTechs.length;
+        return { booking: populateBooking(booking, db, user), matchedTechniciansCount };
+      });
+
+      if (res.abort) return json({ message: res.message }, res.status);
+      return json(
+        { booking: res.booking, matchedTechniciansCount: res.matchedTechniciansCount },
+        201
+      );
+    }
+
+    // Bookings: CREATE (with 15km proximity enforcement + optional preferred worker + Extra Work)
     if (method === 'POST' && pathname === '/api/bookings') {
       const body = await req.json();
-      const { serviceId, address, lat, lng, scopeAccepted, preferredTechnicianId } = body;
+      const { serviceId, address, lat, lng, scopeAccepted, preferredTechnicianId, requestedExtraWork, extraWorkItems, extraWorkNote } = body;
       if (!scopeAccepted) {
         return json(
           {
@@ -999,7 +1260,7 @@ export default async (req) => {
           Number.isFinite(Number(lng)) ? Number(lng) : user.location.coordinates[0],
           Number.isFinite(Number(lat)) ? Number(lat) : user.location.coordinates[1],
         ];
-        const cleanAddress = (address || user.addressLabel || 'Jaipur, Rajasthan').trim();
+        const cleanAddress = (address || user.addressLabel || 'Location confirmed').trim();
 
         const allTradeTechs = db.users.filter(
           (u) => u.role === 'technician' && u.tradeRole === service.tradeRole && u.isVerified && u.isOnline
@@ -1035,23 +1296,37 @@ export default async (req) => {
           }
         }
 
+        const resolvedExtras = resolveExtraWorkItems(service.tradeRole, requestedExtraWork || extraWorkItems);
+        const extraWorkCharge = resolvedExtras.reduce((sum, item) => sum + item.price, 0);
         const basePrice = service.fixedPrice;
+        const grossSubtotal = basePrice + extraWorkCharge;
         const discountAmount =
-          user.subscriptionPlan === 'preventive_pro' ? Math.round(basePrice * 0.15) : 0;
-        const totalAmount = basePrice - discountAmount;
+          user.subscriptionPlan === 'preventive_pro' ? Math.round(grossSubtotal * 0.15) : 0;
+        const totalAmount = Math.max(0, grossSubtotal - discountAmount);
         const now = new Date().toISOString();
 
         const booking = {
           _id: newId(),
           homeownerId: user._id,
           technicianId: null,
+          rejectedByTechnicianIds: [],
           preferredTechnicianId: chosenTech ? chosenTech._id : null,
           serviceId: service._id,
           tradeRole: service.tradeRole,
+          isCustom: false,
+          customTitle: '',
+          customDescription: '',
+          additionalInstructions: '',
+          customPhotoUrls: [],
           serviceLocation: { type: 'Point', coordinates: coords, address: cleanAddress },
+          userLiveLocation: { coordinates: coords, updatedAt: now },
+          locationSharingActive: true,
           status: 'REQUESTED',
           scopeAcceptedByCustomer: true,
           basePrice,
+          requestedExtraWork: resolvedExtras,
+          extraWorkNote: (extraWorkNote || '').trim(),
+          extraWorkCharge,
           discountAmount,
           approvedAddOns: [],
           pendingAddOn: null,
@@ -1059,6 +1334,7 @@ export default async (req) => {
           paymentStatus: 'HELD_IN_ESCROW',
           otpHash,
           otpPlainForOwner: otpPlain,
+          otpInvalidated: false,
           otpAttempts: 0,
           beforePhotoUrl: null,
           afterPhotoUrl: null,
@@ -1068,6 +1344,7 @@ export default async (req) => {
           rating: null,
           ratingComment: '',
           ratingQuarantined: false,
+          completedAt: null,
           messages: [],
           timeline: [
             {
@@ -1096,6 +1373,99 @@ export default async (req) => {
     const bookingMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/([^/]+)$/);
     if (bookingMatch) {
       const [, bookingId, action] = bookingMatch;
+
+      // UPDATE LIVE USER LOCATION (Owner only while booking is active)
+      if (method === 'PATCH' && action === 'live-location') {
+        const body = await req.json().catch(() => ({}));
+        const latNum = Number(body.lat);
+        const lngNum = Number(body.lng);
+        if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
+          return json({ message: 'Valid numeric lat and lng are required.' }, 400);
+        }
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (user.role !== 'homeowner' || booking.homeownerId !== user._id) {
+            return { abort: true, status: 403, message: 'Only the booking owner can update live location.' };
+          }
+          if (!ACTIVE_LIVE_LOCATION_STATUSES.includes(booking.status)) {
+            booking.locationSharingActive = false;
+            return { abort: true, status: 400, message: 'Live location sharing stopped because booking is closed.' };
+          }
+          booking.userLiveLocation = {
+            coordinates: [lngNum, latNum],
+            updatedAt: new Date().toISOString(),
+          };
+          booking.locationSharingActive = true;
+          booking.serviceLocation = {
+            ...booking.serviceLocation,
+            coordinates: [lngNum, latNum],
+          };
+          return { userLiveLocation: booking.userLiveLocation };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ ok: true, userLiveLocation: res.userLiveLocation });
+      }
+
+      // REJECT INCOMING BOOKING (Technician only)
+      if (method === 'PATCH' && action === 'reject') {
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          if (user.role !== 'technician') return { abort: true, status: 403, message: 'Technicians only.' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.status !== 'REQUESTED') {
+            return { abort: true, status: 400, message: 'Only unassigned incoming bookings can be rejected.' };
+          }
+          if (!Array.isArray(booking.rejectedByTechnicianIds)) booking.rejectedByTechnicianIds = [];
+          if (!booking.rejectedByTechnicianIds.includes(user._id)) {
+            booking.rejectedByTechnicianIds.push(user._id);
+          }
+          if (booking.preferredTechnicianId === user._id) {
+            booking.preferredTechnicianId = null;
+          }
+          booking.timeline.push({
+            label: `Request declined by ${user.name}; reassigned to nearby pool`,
+            at: new Date().toISOString(),
+          });
+          return { ok: true };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ message: 'Booking declined and removed from your feed.' });
+      }
+
+      // CANCEL BOOKING (Homeowner owner only before repair starts)
+      if (method === 'PATCH' && action === 'cancel') {
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (user.role !== 'homeowner' || booking.homeownerId !== user._id) {
+            return { abort: true, status: 403, message: 'Only the booking owner can cancel.' };
+          }
+          if (!['REQUESTED', 'ASSIGNED'].includes(booking.status)) {
+            return { abort: true, status: 400, message: `Cannot cancel once worker has ${booking.status.toLowerCase()}.` };
+          }
+          booking.status = 'CANCELLED';
+          booking.paymentStatus = 'REFUNDED';
+          booking.locationSharingActive = false;
+          booking.userLiveLocation = null;
+          booking.otpHash = null;
+          booking.otpPlainForOwner = null;
+          booking.otpInvalidated = true;
+          booking.timeline.push({
+            label: 'Booking cancelled by customer; escrow refunded and OTP/live location stopped',
+            at: new Date().toISOString(),
+          });
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking });
+      }
 
       // ACCEPT (Atomic via ETag retry)
       if (method === 'PATCH' && action === 'accept') {
@@ -1130,10 +1500,11 @@ export default async (req) => {
               message: 'Customer specifically booked another nearby worker for this job.',
             };
           }
-          const dist = haversineDistanceMeters(
-            user.location.coordinates,
-            booking.serviceLocation.coordinates
-          );
+          const targetCoords =
+            booking.userLiveLocation?.coordinates?.length === 2
+              ? booking.userLiveLocation.coordinates
+              : booking.serviceLocation.coordinates;
+          const dist = haversineDistanceMeters(user.location.coordinates, targetCoords);
           if (dist > 15000) {
             return {
               abort: true,
@@ -1153,9 +1524,17 @@ export default async (req) => {
         return json({ booking: res.booking });
       }
 
-      // ARRIVE (Geofence <= 100m or demoBypass)
+      // ARRIVE (Real GPS geofence <= 150m — no simulated bypass)
       if (method === 'PATCH' && action === 'arrive') {
         const body = await req.json().catch(() => ({}));
+        const latNum = Number(body.lat);
+        const lngNum = Number(body.lng);
+        if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
+          return json(
+            { message: 'Live GPS coordinates (lat, lng) are required to verify arrival at the customer location.' },
+            400
+          );
+        }
         const res = await mutateDb((db) => {
           const user = getAuthUser(req, db);
           if (!user) return { abort: true, status: 401, message: 'Authentication required' };
@@ -1168,33 +1547,25 @@ export default async (req) => {
             return { abort: true, status: 400, message: `Cannot mark arrival from status ${booking.status}.` };
           }
 
-          let techCoords = user.location.coordinates;
-          if (body.demoBypass) {
-            const [custLng, custLat] = booking.serviceLocation.coordinates;
-            techCoords = [custLng + 0.0001, custLat + 0.00008];
-            user.location = { type: 'Point', coordinates: techCoords };
-          } else if (Number.isFinite(Number(body.lat)) && Number.isFinite(Number(body.lng))) {
-            techCoords = [Number(body.lng), Number(body.lat)];
-            user.location = { type: 'Point', coordinates: techCoords };
-          }
+          const techCoords = [lngNum, latNum];
+          user.location = { type: 'Point', coordinates: techCoords };
+          const targetCoords =
+            booking.userLiveLocation?.coordinates?.length === 2
+              ? booking.userLiveLocation.coordinates
+              : booking.serviceLocation.coordinates;
 
-          const distanceMeters = haversineDistanceMeters(
-            techCoords,
-            booking.serviceLocation.coordinates
-          );
-          if (!body.demoBypass && distanceMeters > 100) {
+          const distanceMeters = haversineDistanceMeters(techCoords, targetCoords);
+          if (distanceMeters > MAX_ARRIVAL_METERS) {
             return {
               abort: true,
               status: 400,
-              message: `Geofence blocked: You are ${distanceMeters}m away from the customer's house (must be within 100m). Use "Pretend I Am at the Door" to test on laptop.`,
+              message: `Geofence check: You are ${distanceMeters}m away from the customer's live location (must be within ${MAX_ARRIVAL_METERS}m).`,
             };
           }
 
           booking.status = 'ARRIVED';
           booking.timeline.push({
-            label: body.demoBypass
-              ? 'Technician arrived at doorstep (Doorstep GPS simulated)'
-              : `Technician arrived within ${distanceMeters}m geofence`,
+            label: `Worker arrived within ${distanceMeters}m of live customer GPS`,
             at: new Date().toISOString(),
           });
           return { booking: populateBooking(booking, db, user), distanceMeters };
@@ -1233,6 +1604,44 @@ export default async (req) => {
           booking.status = 'IN_PROGRESS';
           booking.timeline.push({
             label: 'Before Photo uploaded — repair started',
+            at: new Date().toISOString(),
+          });
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking });
+      }
+
+      // PROPOSE REVISED PRICE FOR ADDITIONAL / CUSTOM WORK (Worker proposes -> User approves via addon-respond)
+      if (method === 'POST' && action === 'propose-price') {
+        const body = await req.json();
+        const cleanDesc = String(body.description || body.title || '').trim();
+        const numericPrice = Math.round(Number(body.price));
+        if (!cleanDesc || !Number.isFinite(numericPrice) || numericPrice < 50 || numericPrice > 25000) {
+          return json(
+            { message: 'Provide a clear work description and a valid assessment amount between ₹50 and ₹25,000.' },
+            400
+          );
+        }
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.technicianId !== user._id) {
+            return { abort: true, status: 403, message: 'Not assigned to this booking.' };
+          }
+          if (!['ARRIVED', 'IN_PROGRESS'].includes(booking.status)) {
+            return {
+              abort: true,
+              status: 400,
+              message: 'Revised quotes can only be proposed after arrival or during active work.',
+            };
+          }
+          booking.pendingAddOn = { name: `Additional Work Quote: ${cleanDesc}`, price: numericPrice };
+          booking.status = 'ADDON_PENDING';
+          booking.timeline.push({
+            label: `Worker proposed revised quote: ${cleanDesc} (+₹${numericPrice}) — awaiting customer approval`,
             at: new Date().toISOString(),
           });
           return { booking: populateBooking(booking, db, user) };
@@ -1309,7 +1718,7 @@ export default async (req) => {
             });
           }
           booking.pendingAddOn = null;
-          booking.status = 'IN_PROGRESS';
+          booking.status = booking.beforePhotoUrl ? 'IN_PROGRESS' : 'ARRIVED';
           return { booking: populateBooking(booking, db, user) };
         });
         if (res.abort) return json({ message: res.message }, res.status);
@@ -1329,6 +1738,9 @@ export default async (req) => {
         const { db: previewDb } = await getDb();
         const previewBooking = previewDb.bookings.find((b) => b._id === bookingId);
         if (!previewBooking) return json({ message: 'Booking not found' }, 404);
+        if (previewBooking.otpInvalidated || !previewBooking.otpHash) {
+          return json({ message: 'OTP for this booking has already been invalidated.' }, 400);
+        }
         if (previewBooking.otpAttempts >= 3) {
           return json(
             {
@@ -1356,6 +1768,9 @@ export default async (req) => {
               message: `Cannot complete job from status ${booking.status}.`,
             };
           }
+          if (booking.otpInvalidated || !booking.otpHash) {
+            return { abort: true, status: 400, message: 'OTP for this booking has already been invalidated.' };
+          }
           if (!booking.beforePhotoUrl) {
             return { abort: true, status: 400, message: 'Before Photo is mandatory before completion.' };
           }
@@ -1367,17 +1782,24 @@ export default async (req) => {
               remaining: Math.max(0, 3 - booking.otpAttempts),
             };
           }
+          const completedAt = new Date().toISOString();
           booking.afterPhotoUrl = photoUrl;
           booking.afterPhotoMeta = {
             lat: user.location.coordinates[1],
             lng: user.location.coordinates[0],
-            capturedAt: new Date().toISOString(),
+            capturedAt: completedAt,
           };
           booking.status = 'COMPLETED';
           booking.paymentStatus = 'RELEASED_TO_TECH';
+          booking.completedAt = completedAt;
+          booking.locationSharingActive = false;
+          booking.userLiveLocation = null;
+          booking.otpHash = null;
+          booking.otpPlainForOwner = null;
+          booking.otpInvalidated = true;
           booking.timeline.push({
             label: `Completed with After Photo & 4-digit Secret Code. ₹${booking.totalAmount} released to worker.`,
-            at: new Date().toISOString(),
+            at: completedAt,
           });
           user.completedJobsCount = (user.completedJobsCount || 0) + 1;
           return { booking: populateBooking(booking, db, user) };
@@ -1580,8 +2002,15 @@ export default async (req) => {
         if (booking.status !== 'OTP_DISPUTE_HOLD') {
           return { abort: true, status: 400, message: 'Booking is not currently in OTP dispute hold.' };
         }
+        const now = new Date().toISOString();
         booking.status = 'COMPLETED';
         booking.paymentStatus = 'RELEASED_TO_TECH';
+        booking.completedAt = now;
+        booking.locationSharingActive = false;
+        booking.userLiveLocation = null;
+        booking.otpHash = null;
+        booking.otpPlainForOwner = null;
+        booking.otpInvalidated = true;
         booking.disputeResolvedNote =
           (body.note || '').trim() ||
           'Manager verified Before & After photo evidence. Scope honored; payout released to worker.';
@@ -1590,7 +2019,7 @@ export default async (req) => {
         }
         booking.timeline.push({
           label: `Manager audited photos & released ₹${booking.totalAmount} payout to worker`,
-          at: new Date().toISOString(),
+          at: now,
         });
         if (booking.technicianId) {
           const tech = db.users.find((u) => u._id === booking.technicianId);

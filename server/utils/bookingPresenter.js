@@ -1,59 +1,91 @@
 const Booking = require('../models/Booking');
 
 /**
- * Loads a booking with populated references and returns a safe object.
- * otpPlainForOwner is ONLY attached if viewerId matches homeownerId.
+ * Redacts private fields (OTP, live location) based on strict viewer role & assignment.
+ * - otpPlainForOwner is ONLY returned to the owning homeowner AND only while the booking is active (not invalidated/completed/cancelled).
+ * - userLiveLocation is ONLY returned to the owning homeowner or the currently assigned technician while locationSharingActive is true.
  */
+function sanitizeBookingObject(rawObj, viewerUser) {
+  const obj = { ...rawObj };
+  const ownerId = obj.homeownerId?._id ? obj.homeownerId._id.toString() : String(obj.homeownerId);
+  const techId = obj.technicianId?._id
+    ? obj.technicianId._id.toString()
+    : obj.technicianId
+    ? String(obj.technicianId)
+    : null;
+  const viewerId = viewerUser?._id ? viewerUser._id.toString() : '';
+  const isOwner = Boolean(viewerId && viewerId === ownerId);
+  const isAssignedTech = Boolean(viewerId && techId && viewerId === techId);
+  const isActive = !['COMPLETED', 'CANCELLED'].includes(obj.status);
+
+  delete obj.otpHash;
+
+  if (!isOwner || !isActive || obj.otpInvalidated) {
+    delete obj.otpPlainForOwner;
+  }
+
+  // Strip homeowner's raw user profile coordinates for non-owners; share booking live location ONLY with assigned tech while active
+  if (!isOwner && obj.homeownerId && typeof obj.homeownerId === 'object') {
+    const cleanOwner = { ...obj.homeownerId };
+    delete cleanOwner.location;
+    obj.homeownerId = cleanOwner;
+  }
+
+  if (!obj.locationSharingActive || !isActive || (!isOwner && !isAssignedTech)) {
+    delete obj.userLiveLocation;
+    if (!isOwner && obj.serviceLocation && !isAssignedTech && viewerUser?.role !== 'admin') {
+      obj.serviceLocation = {
+        type: 'Point',
+        address: obj.serviceLocation.address,
+      };
+    }
+  }
+
+  return obj;
+}
+
 async function formatBookingForViewer(bookingId, viewerUser) {
   const doc = await Booking.findById(bookingId)
     .select('+otpPlainForOwner')
     .populate('homeownerId', 'name email phone subscriptionPlan addressLabel location')
-    .populate('technicianId', 'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location')
+    .populate(
+      'technicianId',
+      'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location'
+    )
     .populate('preferredTechnicianId', 'name tradeRole ratingAverage completedJobsCount addressLabel')
     .populate('serviceId');
 
   if (!doc) return null;
-  const obj = doc.toObject();
-  const ownerId = obj.homeownerId?._id ? obj.homeownerId._id.toString() : String(obj.homeownerId);
-  const viewerId = viewerUser?._id ? viewerUser._id.toString() : '';
-
-  delete obj.otpHash;
-  if (viewerId !== ownerId) {
-    delete obj.otpPlainForOwner;
-  }
-  return obj;
+  return sanitizeBookingObject(doc.toObject(), viewerUser);
 }
 
-/**
- * Emits booking_updated to homeowner, assigned technician (if any), and admin room.
- * Sends owner-scoped payload (with OTP) exclusively to homeowner room, and redacted payload to others.
- */
 async function emitBookingUpdate(io, bookingId) {
   if (!io) return;
   const doc = await Booking.findById(bookingId)
     .select('+otpPlainForOwner')
     .populate('homeownerId', 'name email phone subscriptionPlan addressLabel location')
-    .populate('technicianId', 'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location')
+    .populate(
+      'technicianId',
+      'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location'
+    )
     .populate('preferredTechnicianId', 'name tradeRole ratingAverage completedJobsCount addressLabel')
     .populate('serviceId');
 
   if (!doc) return;
-  const ownerPayload = doc.toObject();
-  delete ownerPayload.otpHash;
+  const raw = doc.toObject();
+  const ownerId = raw.homeownerId?._id ? raw.homeownerId._id.toString() : String(raw.homeownerId);
+  const techId = raw.technicianId?._id ? raw.technicianId._id.toString() : null;
 
-  const publicPayload = { ...ownerPayload };
-  delete publicPayload.otpPlainForOwner;
-
-  const ownerId = ownerPayload.homeownerId?._id
-    ? ownerPayload.homeownerId._id.toString()
-    : String(ownerPayload.homeownerId);
-
+  const ownerPayload = sanitizeBookingObject(raw, { _id: ownerId, role: 'homeowner' });
   io.to(`user_${ownerId}`).emit('booking_updated', ownerPayload);
 
-  if (ownerPayload.technicianId?._id) {
-    io.to(`user_${ownerPayload.technicianId._id.toString()}`).emit('booking_updated', publicPayload);
+  if (techId) {
+    const techPayload = sanitizeBookingObject(raw, { _id: techId, role: 'technician' });
+    io.to(`user_${techId}`).emit('booking_updated', techPayload);
   }
-  io.to('role_admin').emit('booking_updated', publicPayload);
+
+  const adminPayload = sanitizeBookingObject(raw, { _id: 'admin', role: 'admin' });
+  io.to('role_admin').emit('booking_updated', adminPayload);
 }
 
-module.exports = { formatBookingForViewer, emitBookingUpdate };
+module.exports = { sanitizeBookingObject, formatBookingForViewer, emitBookingUpdate };
