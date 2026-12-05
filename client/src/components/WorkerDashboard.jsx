@@ -322,13 +322,13 @@ export default function WorkerDashboard({
           <button
             onClick={handleToggleOnline}
             disabled={togglingOnline}
-            className={`relative inline-flex h-7 w-13 items-center rounded-full p-1 transition ${
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full p-1 transition ${
               user.isOnline ? 'bg-pine-600' : 'bg-slate-300'
             }`}
           >
             <span
               className={`h-5 w-5 transform rounded-full bg-white shadow transition ${
-                user.isOnline ? 'translate-x-6' : 'translate-x-0'
+                user.isOnline ? 'translate-x-5' : 'translate-x-0'
               }`}
             />
           </button>

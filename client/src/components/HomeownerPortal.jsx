@@ -227,14 +227,14 @@ export default function HomeownerPortal({
                 type="button"
                 onClick={handleTogglePreventivePro}
                 disabled={togglingPlan}
-                className={`relative inline-flex h-7 w-13 shrink-0 cursor-pointer items-center rounded-full p-1 transition ${
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full p-1 transition ${
                   isPro ? 'bg-pine-600' : 'bg-slate-300'
                 }`}
                 aria-label="Toggle Monthly Home Care Plan"
               >
                 <span
                   className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
-                    isPro ? 'translate-x-6' : 'translate-x-0'
+                    isPro ? 'translate-x-5' : 'translate-x-0'
                   }`}
                 />
               </button>

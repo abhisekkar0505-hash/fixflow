@@ -32,9 +32,9 @@ export default function SiteNavbar({
   ];
 
   if (user?.role === 'technician') {
-    navItems.push({ path: '/worker', label: 'Worker Field App', icon: Briefcase });
+    navItems.push({ path: '/worker', label: 'Worker App', icon: Briefcase });
   } else if (user?.role === 'admin') {
-    navItems.push({ path: '/admin', label: 'Manager Console', icon: ShieldCheck });
+    navItems.push({ path: '/admin', label: 'Manager', icon: ShieldCheck });
   }
 
   return (
@@ -63,7 +63,7 @@ export default function SiteNavbar({
               <button
                 key={item.path}
                 onClick={() => onNavigate(item.path)}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold transition ${
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition ${
                   active
                     ? 'bg-ink text-white shadow-sm'
                     : 'text-slate-700 hover:bg-[#F3F1EB] hover:text-ink'
