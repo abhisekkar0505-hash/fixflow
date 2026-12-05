@@ -531,14 +531,14 @@ async function buildSeedState() {
 }
 
 async function getDb() {
-  const store = getStore(STATE_STORE);
-  const existing = await store.getWithMetadata(STATE_KEY, { type: 'json' });
+  const store = getStore({ name: STATE_STORE, consistency: 'strong' });
+  const existing = await store.getWithMetadata(STATE_KEY, { type: 'json', consistency: 'strong' });
   if (existing && existing.data) {
     return { store, db: existing.data, etag: existing.etag };
   }
   const seeded = await buildSeedState();
   await store.setJSON(STATE_KEY, seeded, { onlyIfNew: true });
-  const fresh = await store.getWithMetadata(STATE_KEY, { type: 'json' });
+  const fresh = await store.getWithMetadata(STATE_KEY, { type: 'json', consistency: 'strong' });
   return { store, db: fresh.data, etag: fresh.etag };
 }
 
@@ -642,7 +642,7 @@ async function saveUploadFile(file) {
   const ext = (file.name && file.name.includes('.') ? file.name.split('.').pop() : 'jpg').toLowerCase();
   const safeExt = ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext) ? ext : 'jpg';
   const filename = `fixflow-${Date.now()}-${Math.round(Math.random() * 1e6)}.${safeExt}`;
-  const uploads = getStore(UPLOADS_STORE);
+  const uploads = getStore({ name: UPLOADS_STORE, consistency: 'strong' });
   await uploads.set(filename, await file.arrayBuffer(), {
     metadata: { contentType: file.type || 'image/jpeg' },
   });
@@ -658,8 +658,8 @@ export default async (req) => {
     // Serve uploaded Before/After photos from Netlify Blobs
     if (method === 'GET' && pathname.startsWith('/uploads/')) {
       const key = pathname.slice('/uploads/'.length);
-      const uploads = getStore(UPLOADS_STORE);
-      const entry = await uploads.getWithMetadata(key, { type: 'arrayBuffer' });
+      const uploads = getStore({ name: UPLOADS_STORE, consistency: 'strong' });
+      const entry = await uploads.getWithMetadata(key, { type: 'arrayBuffer', consistency: 'strong' });
       if (!entry) return new Response('Image not found', { status: 404 });
       return new Response(entry.data, {
         headers: {
@@ -700,7 +700,7 @@ export default async (req) => {
 
     // Demo Reset
     if (method === 'POST' && pathname === '/api/demo/reset') {
-      const store = getStore(STATE_STORE);
+      const store = getStore({ name: STATE_STORE, consistency: 'strong' });
       const seeded = await buildSeedState();
       await store.setJSON(STATE_KEY, seeded);
       return json({
