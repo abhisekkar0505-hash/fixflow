@@ -1,0 +1,745 @@
+import React, { useState } from 'react';
+import {
+  Radio,
+  ShieldAlert,
+  ShieldCheck,
+  MapPin,
+  Navigation,
+  Camera,
+  KeyRound,
+  AlertTriangle,
+  PlusCircle,
+  CheckCircle2,
+  XCircle,
+  Wrench,
+} from 'lucide-react';
+import {
+  apiRequest,
+  TRADE_META,
+  STATUS_META,
+  createDemoSnapshotFile,
+} from '../api/client';
+import LiveMap from './LiveMap';
+import JobChat from './JobChat';
+
+export default function WorkerDashboard({
+  user,
+  availableJobs,
+  assignedBookings,
+  onUserUpdated,
+  onBookingsRefresh,
+  notify,
+}) {
+  const [togglingOnline, setTogglingOnline] = useState(false);
+  const [busyId, setBusyId] = useState('');
+  const [beforeFiles, setBeforeFiles] = useState({});
+  const [afterFiles, setAfterFiles] = useState({});
+  const [otpInputs, setOtpInputs] = useState({});
+  const [selectedAddOns, setSelectedAddOns] = useState({});
+  const [disputeReasons, setDisputeReasons] = useState({});
+  const [showDisputeBox, setShowDisputeBox] = useState({});
+
+  const tradeMeta = TRADE_META[user.tradeRole] || { label: user.tradeRole };
+  const activeJobs = assignedBookings.filter((b) =>
+    ['ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING', 'OTP_DISPUTE_HOLD'].includes(b.status)
+  );
+  const completedJobs = assignedBookings.filter((b) => b.status === 'COMPLETED');
+
+  async function handleToggleOnline() {
+    setTogglingOnline(true);
+    try {
+      const res = await apiRequest('/api/auth/online-status', {
+        method: 'PATCH',
+        body: { isOnline: !user.isOnline },
+      });
+      onUserUpdated(res.user);
+      await onBookingsRefresh();
+      notify(res.user.isOnline ? 'You are now ONLINE and receiving nearby alerts.' : 'You are now OFFLINE.');
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setTogglingOnline(false);
+    }
+  }
+
+  async function handleAcceptJob(bookingId) {
+    setBusyId(bookingId);
+    try {
+      await apiRequest(`/api/bookings/${bookingId}/accept`, { method: 'PATCH' });
+      await onBookingsRefresh();
+      notify('Job locked exclusively to you! Head to customer location.');
+    } catch (err) {
+      notify(err.message, 'error');
+      await onBookingsRefresh();
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleSimulateMoveCloser(booking) {
+    if (!booking.serviceLocation?.coordinates) return;
+    setBusyId(booking._id);
+    try {
+      const [homeLng, homeLat] = booking.serviceLocation.coordinates;
+      const [curLng, curLat] = user.location?.coordinates || [75.812, 26.868];
+      const nextLng = curLng + (homeLng - curLng) * 0.55;
+      const nextLat = curLat + (homeLat - curLat) * 0.55;
+
+      const res = await apiRequest('/api/auth/location', {
+        method: 'PATCH',
+        body: { lat: nextLat, lng: nextLng },
+      });
+      onUserUpdated(res.user);
+      await onBookingsRefresh();
+      notify('GPS location moved closer — homeowner map updated in real time!');
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleArrive(bookingId, demoBypass) {
+    setBusyId(bookingId);
+    try {
+      const res = await apiRequest(`/api/bookings/${bookingId}/arrive`, {
+        method: 'PATCH',
+        body: { demoBypass },
+      });
+      await onBookingsRefresh();
+      if (demoBypass) {
+        const meRes = await apiRequest('/api/auth/me');
+        onUserUpdated(meRes.user);
+      }
+      notify(
+        demoBypass
+          ? 'Doorstep GPS simulated! Marked as Arrived.'
+          : `Arrival verified within geofence (${res.distanceMeters}m).`
+      );
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleUploadBeforePhoto(bookingId, useDemoSnapshot = false) {
+    setBusyId(bookingId);
+    try {
+      let file = beforeFiles[bookingId];
+      if (!file && useDemoSnapshot) {
+        file = await createDemoSnapshotFile('Before Repair Condition', '#0D7A62');
+      }
+      if (!file) {
+        notify('Please choose a Before Photo or click "Quick Test Snapshot".', 'error');
+        setBusyId('');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('photo', file);
+      await apiRequest(`/api/bookings/${bookingId}/before-photo`, {
+        method: 'POST',
+        body: fd,
+        isFormData: true,
+      });
+      await onBookingsRefresh();
+      notify('Before Photo saved! Repair status is now IN PROGRESS.');
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleRequestAddOn(booking) {
+    const addOnName =
+      selectedAddOns[booking._id] || booking.serviceId?.allowedAddOns?.[0]?.name;
+    if (!addOnName) {
+      notify('Select an approved spare part from the rate card.', 'error');
+      return;
+    }
+    setBusyId(booking._id);
+    try {
+      await apiRequest(`/api/bookings/${booking._id}/addon`, {
+        method: 'POST',
+        body: { addOnName },
+      });
+      await onBookingsRefresh();
+      notify(`Spare part request sent to customer for approval!`);
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleCompleteWithOtp(bookingId, useDemoSnapshot = false) {
+    const otp = (otpInputs[bookingId] || '').trim();
+    if (!/^\d{4}$/.test(otp)) {
+      notify('Enter the customer’s 4-digit Secret Code first.', 'error');
+      return;
+    }
+    setBusyId(bookingId);
+    try {
+      let file = afterFiles[bookingId];
+      if (!file && useDemoSnapshot) {
+        file = await createDemoSnapshotFile('After Repair Completed', '#0F9D7A');
+      }
+      if (!file) {
+        notify('Select an After Photo or use "Quick After Snapshot + Complete".', 'error');
+        setBusyId('');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('photo', file);
+      fd.append('otp', otp);
+      await apiRequest(`/api/bookings/${bookingId}/complete`, {
+        method: 'POST',
+        body: fd,
+        isFormData: true,
+      });
+      const meRes = await apiRequest('/api/auth/me');
+      onUserUpdated(meRes.user);
+      await onBookingsRefresh();
+      notify('4-Digit Secret Code verified! Escrow payout released to your account.');
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleDisputeOtp(bookingId, useDemoSnapshot = false) {
+    setBusyId(bookingId);
+    try {
+      let file = afterFiles[bookingId];
+      if (!file && useDemoSnapshot) {
+        file = await createDemoSnapshotFile('After Repair — Scope Dispute Proof', '#D95D39');
+      }
+      if (!file) {
+        notify('Upload the After Photo (or use Quick Snapshot) to escalate dispute to Manager.', 'error');
+        setBusyId('');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('photo', file);
+      fd.append(
+        'reason',
+        disputeReasons[bookingId] ||
+          'Customer demanded unbooked free extra work and refused to share the 4-digit Secret Code.'
+      );
+      await apiRequest(`/api/bookings/${bookingId}/dispute-otp`, {
+        method: 'POST',
+        body: fd,
+        isFormData: true,
+      });
+      await onBookingsRefresh();
+      notify(
+        'Dispute escalated to Manager with After Photo proof! Payment frozen & unfair rating shield active.',
+        'warning'
+      );
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-7xl space-y-6 px-4 py-6">
+      {/* Worker Header */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-[#E5E2DA] bg-white p-6 shadow-sm">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-pine-50 px-3 py-1 text-xs font-extrabold text-pine-700">
+              {tradeMeta.label} Specialist
+            </span>
+            {user.isVerified ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
+                <ShieldCheck className="h-3.5 w-3.5" /> KYC Verified
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-900">
+                <ShieldAlert className="h-3.5 w-3.5" /> Pending Manager KYC Approval
+              </span>
+            )}
+          </div>
+          <h1 className="mt-2 text-2xl font-extrabold text-ink">
+            Field Dashboard — {user.name}
+          </h1>
+          <p className="text-xs text-slate-600">
+            ★ {user.ratingAverage} rating • {user.completedJobsCount} completed jobs • Base: {user.addressLabel}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3 rounded-2xl border border-[#E6E3DC] bg-[#FAF9F6] px-4 py-3">
+          <div>
+            <p className="text-xs font-extrabold text-ink">
+              {user.isOnline ? 'Online — Radar Active' : 'Offline — Paused'}
+            </p>
+            <p className="text-[11px] text-slate-500">Toggle availability for Jaipur alerts</p>
+          </div>
+          <button
+            onClick={handleToggleOnline}
+            disabled={togglingOnline}
+            className={`relative inline-flex h-7 w-13 items-center rounded-full p-1 transition ${
+              user.isOnline ? 'bg-pine-600' : 'bg-slate-300'
+            }`}
+          >
+            <span
+              className={`h-5 w-5 transform rounded-full bg-white shadow transition ${
+                user.isOnline ? 'translate-x-6' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+      </section>
+
+      {/* KYC Gate Warning */}
+      {!user.isVerified && (
+        <div className="rounded-3xl border-2 border-amber-300 bg-amber-50 p-5">
+          <div className="flex items-start gap-3">
+            <ShieldAlert className="mt-0.5 h-6 w-6 shrink-0 text-amber-700" />
+            <div>
+              <h2 className="text-base font-extrabold text-amber-950">
+                KYC Approval Required Before Accepting Jobs
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-amber-900">
+                FixFlow blocks unverified workers from receiving customer bookings to eliminate repeat repair failures. Switch to <strong>Admin Evaluator</strong> in the top bar and click <strong>Approve KYC</strong> for {user.name} — this screen will unlock immediately in real time!
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* INCOMING GEO-RADAR JOB ALERTS */}
+      <section className="rounded-3xl border border-[#E5E2DA] bg-white p-6 shadow-sm">
+        <div className="flex items-center justify-between border-b border-[#EFECE5] pb-3">
+          <div className="flex items-center gap-2">
+            <Radio className="h-5 w-5 animate-pulse text-pine-600" />
+            <h2 className="text-lg font-extrabold text-ink">
+              Live Geo-Radar Job Alerts ({availableJobs.length})
+            </h2>
+          </div>
+          <span className="text-xs text-slate-500">
+            First worker to click Accept locks the job atomically
+          </span>
+        </div>
+
+        {availableJobs.length === 0 ? (
+          <div className="py-8 text-center text-sm text-slate-400">
+            {user.isVerified && user.isOnline
+              ? `No open ${tradeMeta.label} jobs within 15km right now. Book a job as Homeowner to watch it pop up here live!`
+              : 'Go Online (and complete KYC verification) to receive nearby job alerts.'}
+          </div>
+        ) : (
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            {availableJobs.map((job) => (
+              <div
+                key={job._id}
+                className="flex flex-col justify-between rounded-2xl border-2 border-pine-500/30 bg-pine-50/40 p-4"
+              >
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="rounded-full bg-pine-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                      NEW JOB ALERT
+                    </span>
+                    <span className="text-xs font-bold text-pine-700">
+                      {job.distanceMeters !== undefined
+                        ? job.distanceMeters < 1000
+                          ? `${job.distanceMeters}m away`
+                          : `${(job.distanceMeters / 1000).toFixed(1)} km away`
+                        : 'Nearby'}
+                    </span>
+                  </div>
+                  <h3 className="mt-2 text-base font-extrabold text-ink">{job.serviceId?.title}</h3>
+                  <p className="mt-1 flex items-center gap-1 text-xs text-slate-600">
+                    <MapPin className="h-3.5 w-3.5" /> {job.serviceLocation?.address}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Customer: <strong>{job.homeownerId?.name}</strong> • Fixed Payout:{' '}
+                    <strong className="text-ink">₹{job.totalAmount}</strong>
+                  </p>
+                </div>
+
+                <button
+                  onClick={() => handleAcceptJob(job._id)}
+                  disabled={busyId === job._id}
+                  className="mt-4 w-full rounded-xl bg-ink py-2.5 text-xs font-extrabold text-white transition hover:bg-pine-700 disabled:opacity-60"
+                >
+                  {busyId === job._id ? 'Locking Job...' : `Accept Job (₹${job.totalAmount} Escrow)`}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* ACTIVE ASSIGNED JOBS */}
+      {activeJobs.map((booking) => {
+        const statusInfo = STATUS_META[booking.status] || {
+          label: booking.status,
+          color: 'bg-slate-100 text-slate-800',
+        };
+        const allowedAddOns = booking.serviceId?.allowedAddOns || [];
+
+        return (
+          <section
+            key={booking._id}
+            className="space-y-5 rounded-3xl border border-[#DFDCD4] bg-white p-6 shadow-sm"
+          >
+            {/* BOLD RED SCOPE-LOCK WARNING BANNER */}
+            <div className="flex items-start gap-3 rounded-2xl border-2 border-rose-500 bg-rose-50 p-4 text-rose-950">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+              <div>
+                <p className="text-xs font-black uppercase tracking-wider text-rose-700">
+                  STRICT SCOPE-LOCK WARNING — PROTECT YOUR TIME & PAYOUT
+                </p>
+                <p className="mt-0.5 text-xs font-semibold">
+                  You are authorized ONLY for the booked task: <strong>{booking.serviceId?.title}</strong>. Do NOT perform unbooked free extra work. If a customer pressures you or withholds the 4-digit Secret Code, upload your After Photo and click "Customer Refusing Secret Code".
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <span className={`inline-block rounded-full border px-3 py-1 text-xs font-bold ${statusInfo.color}`}>
+                  {statusInfo.label}
+                </span>
+                <h2 className="mt-2 text-xl font-extrabold text-ink">{booking.serviceId?.title}</h2>
+                <p className="text-xs text-slate-600">
+                  Customer: <strong>{booking.homeownerId?.name}</strong> ({booking.homeownerId?.phone}) •{' '}
+                  {booking.serviceLocation?.address}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-[#FAF9F6] px-4 py-2.5 text-right border border-[#ECE9E1]">
+                <p className="text-[11px] font-semibold text-slate-500">Escrow Job Value</p>
+                <p className="text-2xl font-black text-pine-700">₹{booking.totalAmount}</p>
+              </div>
+            </div>
+
+            {/* Scope Reminder Grid */}
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="rounded-2xl bg-emerald-50/60 p-3.5 text-xs">
+                <p className="font-extrabold text-emerald-900">✅ Authorized Work</p>
+                <ul className="mt-1.5 space-y-1 text-emerald-950">
+                  {booking.serviceId?.includedTasks?.map((t) => (
+                    <li key={t} className="flex items-start gap-1.5">
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                      <span>{t}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="rounded-2xl bg-rose-50/60 p-3.5 text-xs">
+                <p className="font-extrabold text-rose-900">❌ Strictly Refused</p>
+                <ul className="mt-1.5 space-y-1 text-rose-950">
+                  {booking.serviceId?.excludedTasks?.map((t) => (
+                    <li key={t} className="flex items-start gap-1.5">
+                      <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                      <span>{t}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            <div className="grid gap-6 lg:grid-cols-12">
+              {/* Left Action Stepper */}
+              <div className="space-y-4 lg:col-span-6">
+                {/* STEP 1: GEOFENCE ARRIVAL */}
+                {booking.status === 'ASSIGNED' && (
+                  <div className="space-y-3 rounded-2xl border border-sky-200 bg-sky-50/60 p-4">
+                    <h3 className="text-sm font-extrabold text-ink">
+                      Step 1: Travel & Geofence Arrival Gate (&le; 100m)
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      You cannot mark arrival while far away. Move closer on the map or use the laptop test button below.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        onClick={() => handleSimulateMoveCloser(booking)}
+                        disabled={busyId === booking._id}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-white px-3.5 py-2 text-xs font-bold text-sky-900 hover:bg-sky-50"
+                      >
+                        <Navigation className="h-3.5 w-3.5" /> Move GPS Closer on Map
+                      </button>
+                      <button
+                        onClick={() => handleArrive(booking._id, false)}
+                        disabled={busyId === booking._id}
+                        className="rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-900"
+                      >
+                        I Have Arrived (Check Real GPS)
+                      </button>
+                      <button
+                        onClick={() => handleArrive(booking._id, true)}
+                        disabled={busyId === booking._id}
+                        className="rounded-xl bg-pine-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-pine-700"
+                      >
+                        📍 Pretend I Am at the Door
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP 2: MANDATORY BEFORE PHOTO */}
+                {booking.status === 'ARRIVED' && (
+                  <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4">
+                    <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-ink">
+                      <Camera className="h-4 w-4 text-indigo-600" />
+                      Step 2: Upload Mandatory Before Photo
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      Protects you from being blamed for pre-existing household damage.
+                    </p>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) =>
+                        setBeforeFiles((prev) => ({ ...prev, [booking._id]: e.target.files?.[0] }))
+                      }
+                      className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-xl file:border-0 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-ink"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        onClick={() => handleUploadBeforePhoto(booking._id, false)}
+                        disabled={busyId === booking._id || !beforeFiles[booking._id]}
+                        className="rounded-xl bg-ink px-4 py-2 text-xs font-bold text-white disabled:opacity-40"
+                      >
+                        Upload Selected Before Photo
+                      </button>
+                      <button
+                        onClick={() => handleUploadBeforePhoto(booking._id, true)}
+                        disabled={busyId === booking._id}
+                        className="rounded-xl bg-pine-600 px-4 py-2 text-xs font-bold text-white hover:bg-pine-700"
+                      >
+                        📸 Capture & Upload Test Before Photo
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP 3: SPARE PARTS + AFTER PHOTO + 4-DIGIT OTP OR DISPUTE */}
+                {(booking.status === 'IN_PROGRESS' || booking.status === 'ADDON_PENDING') && (
+                  <div className="space-y-4">
+                    {/* Spare Parts Rate Card */}
+                    <div className="rounded-2xl border border-[#E3E0D8] bg-[#FAF9F6] p-4">
+                      <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-ink">
+                        <Wrench className="h-4 w-4 text-pine-600" />
+                        Approved Spare Parts Rate Card (No Cash Haggling)
+                      </h3>
+                      {booking.status === 'ADDON_PENDING' ? (
+                        <p className="mt-2 rounded-xl bg-orange-100 px-3 py-2 text-xs font-bold text-orange-900">
+                          Waiting for customer approval on: {booking.pendingAddOn?.name} (₹
+                          {booking.pendingAddOn?.price})...
+                        </p>
+                      ) : (
+                        <div className="mt-2.5 flex flex-wrap gap-2">
+                          <select
+                            value={selectedAddOns[booking._id] || allowedAddOns[0]?.name || ''}
+                            onChange={(e) =>
+                              setSelectedAddOns((prev) => ({
+                                ...prev,
+                                [booking._id]: e.target.value,
+                              }))
+                            }
+                            className="flex-1 rounded-xl border border-[#DFDCD4] bg-white px-3 py-2 text-xs font-semibold"
+                          >
+                            {allowedAddOns.map((a) => (
+                              <option key={a.name} value={a.name}>
+                                {a.name} — ₹{a.price} (Fixed)
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            onClick={() => handleRequestAddOn(booking)}
+                            disabled={busyId === booking._id || allowedAddOns.length === 0}
+                            className="inline-flex items-center gap-1 rounded-xl bg-ink px-4 py-2 text-xs font-bold text-white hover:bg-pine-700"
+                          >
+                            <PlusCircle className="h-3.5 w-3.5" /> Request Approval
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Complete Job with After Photo + 4-Digit Secret Code */}
+                    <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4">
+                      <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-ink">
+                        <KeyRound className="h-4 w-4 text-pine-600" />
+                        Step 3: Upload After Photo & Enter Customer’s 4-Digit Secret Code
+                      </h3>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) =>
+                          setAfterFiles((prev) => ({ ...prev, [booking._id]: e.target.files?.[0] }))
+                        }
+                        className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-xl file:border-0 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-ink"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          maxLength={4}
+                          value={otpInputs[booking._id] || ''}
+                          onChange={(e) =>
+                            setOtpInputs((prev) => ({
+                              ...prev,
+                              [booking._id]: e.target.value.replace(/\D/g, ''),
+                            }))
+                          }
+                          placeholder="4-Digit Secret Code"
+                          className="w-44 rounded-xl border border-[#DFDCD4] bg-white px-3 py-2 text-center font-mono text-sm font-black tracking-[0.2em]"
+                        />
+                        <button
+                          onClick={() => handleCompleteWithOtp(booking._id, false)}
+                          disabled={
+                            busyId === booking._id ||
+                            booking.status === 'ADDON_PENDING' ||
+                            !afterFiles[booking._id]
+                          }
+                          className="rounded-xl bg-ink px-4 py-2 text-xs font-bold text-white disabled:opacity-40"
+                        >
+                          Complete with Selected Photo
+                        </button>
+                        <button
+                          onClick={() => handleCompleteWithOtp(booking._id, true)}
+                          disabled={busyId === booking._id || booking.status === 'ADDON_PENDING'}
+                          className="rounded-xl bg-pine-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-pine-700 disabled:opacity-50"
+                        >
+                          📸 Test Snapshot + Complete
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* OTP HOSTAGE OVERRIDE */}
+                    <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-4">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShowDisputeBox((prev) => ({
+                            ...prev,
+                            [booking._id]: !prev[booking._id],
+                          }))
+                        }
+                        className="flex w-full items-center justify-between text-left text-xs font-extrabold text-rose-800"
+                      >
+                        <span>⚠️ Customer Refusing Secret Code — Report Problem</span>
+                        <span>{showDisputeBox[booking._id] ? 'Hide' : 'Open'}</span>
+                      </button>
+                      {showDisputeBox[booking._id] && (
+                        <div className="mt-3 space-y-2.5">
+                          <textarea
+                            rows={2}
+                            value={disputeReasons[booking._id] || ''}
+                            onChange={(e) =>
+                              setDisputeReasons((prev) => ({
+                                ...prev,
+                                [booking._id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Explain what happened (e.g., Customer demanded free tile cutting and refused 4-digit code)"
+                            className="w-full rounded-xl border border-rose-200 bg-white p-2.5 text-xs"
+                          />
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              onClick={() => handleDisputeOtp(booking._id, false)}
+                              disabled={busyId === booking._id || !afterFiles[booking._id]}
+                              className="rounded-xl bg-rose-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-40"
+                            >
+                              Submit Selected After Photo & Report
+                            </button>
+                            <button
+                              onClick={() => handleDisputeOtp(booking._id, true)}
+                              disabled={busyId === booking._id}
+                              className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700"
+                            >
+                              📸 Capture After Proof & Escalate to Manager
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {booking.status === 'OTP_DISPUTE_HOLD' && (
+                  <div className="rounded-2xl border border-rose-300 bg-rose-50 p-4 text-xs text-rose-900">
+                    <p className="font-extrabold">Escalated to Manager Audit</p>
+                    <p className="mt-1">
+                      Your Before & After photos have been sent to the FixFlow Manager. Once verified, ₹
+                      {booking.totalAmount} will be released to you and unfair ratings stay quarantined.
+                    </p>
+                  </div>
+                )}
+
+                {/* Uploaded Photos Preview */}
+                {(booking.beforePhotoUrl || booking.afterPhotoUrl) && (
+                  <div className="grid grid-cols-2 gap-3">
+                    {booking.beforePhotoUrl && (
+                      <div className="overflow-hidden rounded-2xl border border-[#E5E2DA]">
+                        <img
+                          src={booking.beforePhotoUrl}
+                          alt="Before"
+                          className="h-28 w-full object-cover"
+                        />
+                        <p className="px-2.5 py-1 text-[11px] font-bold text-slate-600">Before Photo</p>
+                      </div>
+                    )}
+                    {booking.afterPhotoUrl && (
+                      <div className="overflow-hidden rounded-2xl border border-[#E5E2DA]">
+                        <img
+                          src={booking.afterPhotoUrl}
+                          alt="After"
+                          className="h-28 w-full object-cover"
+                        />
+                        <p className="px-2.5 py-1 text-[11px] font-bold text-pine-700">After Photo</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Right Map & Chat */}
+              <div className="space-y-4 lg:col-span-6">
+                <LiveMap
+                  homeCoords={booking.serviceLocation?.coordinates}
+                  techCoords={user.location?.coordinates}
+                  homeLabel={booking.serviceLocation?.address}
+                  techLabel={`${user.name} (You)`}
+                  heightClass="h-56"
+                />
+                <JobChat booking={booking} currentUser={user} onBookingUpdated={onBookingsRefresh} />
+              </div>
+            </div>
+          </section>
+        );
+      })}
+
+      {/* Worker Completed History */}
+      {completedJobs.length > 0 && (
+        <section className="rounded-3xl border border-[#E5E2DA] bg-white p-6 shadow-sm">
+          <h2 className="text-lg font-extrabold text-ink">Completed Payouts ({completedJobs.length})</h2>
+          <div className="mt-3 divide-y divide-[#F0EEE8]">
+            {completedJobs.map((b) => (
+              <div key={b._id} className="flex items-center justify-between py-3 text-xs">
+                <div>
+                  <p className="font-bold text-ink">{b.serviceId?.title}</p>
+                  <p className="text-slate-500">
+                    Customer: {b.homeownerId?.name} • {b.serviceLocation?.address}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="font-extrabold text-pine-700">₹{b.totalAmount} Released</p>
+                  {b.rating && (
+                    <p className="text-amber-600">
+                      ★ {b.rating}/5 {b.ratingQuarantined ? '(Quarantined)' : ''}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

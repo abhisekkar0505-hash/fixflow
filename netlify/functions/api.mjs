@@ -1,0 +1,1480 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { getStore } from '@netlify/blobs';
+
+const STATE_STORE = 'fixflow-state';
+const UPLOADS_STORE = 'fixflow-uploads';
+const STATE_KEY = 'db-v1';
+
+const JWT_SECRET =
+  (typeof Netlify !== 'undefined' && Netlify.env?.get('JWT_SECRET')) ||
+  process.env.JWT_SECRET ||
+  'fixflow_jaipur_super_secret_key_2026';
+
+const TRADE_RULES = [
+  {
+    tradeRole: 'PLUMBING',
+    label: 'Plumber',
+    tagline: 'Leaks, taps, flush tanks & drain traps',
+    willDo: [
+      'Fix leaking taps & mixer cartridges',
+      'Repair flush tanks & cistern valves',
+      'Unclog blocked kitchen/bath drains',
+      'Fix showers & angle stop valves',
+    ],
+    willNotDo: [
+      'Break concrete or masonry walls',
+      'Repair electric water heaters/geysers',
+      'Cut ceramic or vitrified tiles',
+    ],
+  },
+  {
+    tradeRole: 'ELECTRICAL',
+    label: 'Electrician',
+    tagline: 'Switches, sockets, MCB fuses & fans',
+    willDo: [
+      'Fix modular switches & power plugs',
+      'Repair home DB fuse boxes & MCBs',
+      'Fix ceiling fans & regulators',
+      'Install & repair LED light fixtures',
+    ],
+    willNotDo: [
+      'Tamper with main street power meters',
+      'Chisel brick/concrete walls',
+      'Refill AC refrigerant gas',
+    ],
+  },
+  {
+    tradeRole: 'APPLIANCE_HVAC',
+    label: 'AC & Appliance Repairer',
+    tagline: 'AC foam wash, gas refill, washer & RO',
+    willDo: [
+      'Foam-jet clean split & window ACs',
+      'Refill approved R32/R410A AC gas',
+      'Repair washing machines',
+      'Service & sanitize RO water purifiers',
+    ],
+    willNotDo: [
+      'Drill through thick structural concrete beams',
+      'Weld balcony iron frames or stands',
+    ],
+  },
+  {
+    tradeRole: 'CARPENTRY',
+    label: 'Carpenter',
+    tagline: 'Door locks, hinges, drawers & curtains',
+    willDo: [
+      'Fix main door locks & mortise latches',
+      'Realign cabinet hydraulic hinges',
+      'Repair jammed drawer tracks',
+      'Mount curtain rods cleanly',
+    ],
+    willNotDo: [
+      'Build brand-new furniture from scratch',
+      'Cut, bevel, or install glass',
+    ],
+  },
+];
+
+const SERVICES_TEMPLATE = [
+  {
+    title: 'Leaking Tap & Mixer Cartridge Fix',
+    tradeRole: 'PLUMBING',
+    fixedPrice: 349,
+    estimatedMins: 45,
+    imageTag: 'plumbing-tap',
+    description:
+      'Precision repair of dripping kitchen/bathroom taps, spindle cartridges, and shower diverter valves with zero hidden call-out fees.',
+    includedTasks: [
+      'Inspect and fix up to 2 leaking taps or angle valves',
+      'Replace worn rubber washer or ceramic spindle',
+      'Reseal Teflon threading and test water pressure',
+      'Clean work area after leak verification',
+    ],
+    excludedTasks: [
+      'Will NOT break concrete or masonry walls',
+      'Will NOT repair or open electric water heaters/geysers',
+      'Will NOT cut bathroom ceramic or vitrified tiles',
+      'Will NOT re-pipe entire concealed bathroom lines',
+    ],
+    allowedAddOns: [
+      { name: 'Brass Ceramic Spindle Cartridge', price: 240 },
+      { name: 'Heavy-Duty Angle Stop Valve', price: 320 },
+      { name: 'PTFE Teflon & Washer Kit', price: 80 },
+    ],
+  },
+  {
+    title: 'Flush Tank & Blocked Drain Unclog',
+    tradeRole: 'PLUMBING',
+    fixedPrice: 499,
+    estimatedMins: 60,
+    imageTag: 'plumbing-drain',
+    description:
+      'Stop continuous toilet cistern overflow, faulty flush siphons, and slow kitchen/bathroom sink traps cleanly.',
+    includedTasks: [
+      'Diagnose and calibrate toilet flush tank float & siphon',
+      'Unclog 1 kitchen sink trap or bathroom floor drain',
+      'Tighten inlet flexible hose & check for seepage',
+      'Flow-test drainage for 5 minutes before sign-off',
+    ],
+    excludedTasks: [
+      'Will NOT break concrete floor slabs or wall tiles',
+      'Will NOT repair electric geysers or booster motors',
+      'Will NOT excavate underground society sewer lines',
+      'Will NOT install brand-new sanitaryware basins',
+    ],
+    allowedAddOns: [
+      { name: 'Dual-Flush Cistern Siphon Valve', price: 450 },
+      { name: 'PVC Bottle Trap & Coupling', price: 290 },
+      { name: 'Braided SS Inlet Hose (1.5m)', price: 220 },
+    ],
+  },
+  {
+    title: 'Switchboard, Plug Socket & MCB Repair',
+    tradeRole: 'ELECTRICAL',
+    fixedPrice: 299,
+    estimatedMins: 40,
+    imageTag: 'electrical-switch',
+    description:
+      'Safe replacement of burnt modular switches, loose 6A/16A power sockets, and tripping distribution-box MCB breakers.',
+    includedTasks: [
+      'Replace up to 3 faulty modular switches or 1 power socket',
+      'Inspect & tighten loose phase/neutral wiring in 1 board',
+      'Test earth leakage and socket polarity with multimeter',
+      'Replace 1 tripping single-pole MCB inside home DB box',
+    ],
+    excludedTasks: [
+      'Will NOT tamper with main street DISCOM power meters',
+      'Will NOT chisel brick or concrete walls for new conduits',
+      'Will NOT refill AC gas or service split AC compressors',
+      'Will NOT perform high-tension 3-phase transformer work',
+    ],
+    allowedAddOns: [
+      { name: '16A Heavy Power Socket (ISI)', price: 210 },
+      { name: '6A Modular Switch (Pack of 2)', price: 150 },
+      { name: 'C-Curve 16A/32A MCB Breaker', price: 340 },
+    ],
+  },
+  {
+    title: 'Ceiling Fan, Regulator & LED Light Fix',
+    tradeRole: 'ELECTRICAL',
+    fixedPrice: 399,
+    estimatedMins: 45,
+    imageTag: 'electrical-fan',
+    description:
+      'Fix wobbling or slow ceiling fans, humming step regulators, and flickering ceiling LED battens or chandeliers.',
+    includedTasks: [
+      'Replace faulty fan capacitor or step regulator',
+      'Balance blades & tighten downrod safety pin for 1 fan',
+      'Install or fix up to 2 LED tube lights or ceiling fixtures',
+      'Verify safe earthing & insulation at ceiling rose',
+    ],
+    excludedTasks: [
+      'Will NOT tamper with main street electricity meters',
+      'Will NOT chisel walls or ceiling POP for new points',
+      'Will NOT refill AC gas or repair inverter PCBs',
+      'Will NOT paint or patch ceiling plaster',
+    ],
+    allowedAddOns: [
+      { name: '2.5 uF Fan Capacitor (Original)', price: 90 },
+      { name: '5-Step Electronic Fan Regulator', price: 260 },
+      { name: '20W LED Batten Connector & Driver', price: 310 },
+    ],
+  },
+  {
+    title: 'Split AC Foam-Jet Clean & Gas Pressure Check',
+    tradeRole: 'APPLIANCE_HVAC',
+    fixedPrice: 699,
+    estimatedMins: 75,
+    imageTag: 'hvac-ac',
+    description:
+      'Mess-free jacket wash for indoor & outdoor AC coils, drain pipe flush, and digital manifold refrigerant pressure test.',
+    includedTasks: [
+      'Foam-jet cleaning of indoor evaporator & blower fins',
+      'High-pressure outdoor condenser coil wash with waterproof jacket',
+      'Unclog condensate drain pipe to stop indoor water dripping',
+      'Digital pressure check for R32/R410A refrigerant levels',
+    ],
+    excludedTasks: [
+      'Will NOT drill through thick structural concrete beams',
+      'Will NOT weld balcony iron frames or outdoor cages',
+      'Will NOT replace house main electrical MCB wiring',
+      'Will NOT include unapproved cash gas top-ups (use rate card)',
+    ],
+    allowedAddOns: [
+      { name: 'R32/R410A Eco Refrigerant Top-Up (per 500g)', price: 1250 },
+      { name: 'Outdoor Compressor Run Capacitor', price: 480 },
+      { name: 'Insulated Drain Extension Pipe (3m)', price: 260 },
+    ],
+  },
+  {
+    title: 'Washing Machine & RO Water Purifier Service',
+    tradeRole: 'APPLIANCE_HVAC',
+    fixedPrice: 549,
+    estimatedMins: 60,
+    imageTag: 'hvac-appliance',
+    description:
+      'Troubleshoot washing machine spin/drain issues or restore crisp RO TDS levels with full filter sanitization.',
+    includedTasks: [
+      'Inspect washing machine inlet solenoid, drain pump & drum belt',
+      'Descaling & sanitization of RO sediment/carbon housing',
+      'Measure raw vs purified TDS and pump pressure',
+      'Run full leak & vibration check cycle before sign-off',
+    ],
+    excludedTasks: [
+      'Will NOT drill through thick concrete beams for plumbing',
+      'Will NOT weld metal stands or balcony railings',
+      'Will NOT break kitchen granite slabs',
+      'Will NOT carry away appliances without digital receipt',
+    ],
+    allowedAddOns: [
+      { name: 'RO Sediment + Pre-Carbon Filter Set', price: 650 },
+      { name: 'Washing Machine Drain Hose & Valve', price: 390 },
+      { name: 'RO 75 GPD Membrane Cartridge', price: 950 },
+    ],
+  },
+  {
+    title: 'Door Lock Alignment & Cabinet Hinge Repair',
+    tradeRole: 'CARPENTRY',
+    fixedPrice: 399,
+    estimatedMins: 45,
+    imageTag: 'carpentry-lock',
+    description:
+      'Fix jammed main-door mortise locks, sagging kitchen cabinet shutters, and misaligned wooden latches cleanly.',
+    includedTasks: [
+      'Repair or align 1 main door mortise/cylindrical lock',
+      'Re-seat or tighten up to 4 hydraulic cabinet hinges',
+      'Plane minor wooden door scraping edges',
+      'Lubricate latches and verify smooth key turn',
+    ],
+    excludedTasks: [
+      'Will NOT build brand-new furniture or wardrobes from scratch',
+      'Will NOT cut, bevel, or install glass panes/mirrors',
+      'Will NOT polish or spray-paint entire room doors',
+      'Will NOT weld steel security gates',
+    ],
+    allowedAddOns: [
+      { name: 'Soft-Close Hydraulic Hinge Pair', price: 320 },
+      { name: 'Brass Mortise Latch Cylinder', price: 580 },
+      { name: 'Heavy Stainless Tower Bolt', price: 190 },
+    ],
+  },
+  {
+    title: 'Drawer Channel Fix & Curtain Rod Mounting',
+    tradeRole: 'CARPENTRY',
+    fixedPrice: 449,
+    estimatedMins: 50,
+    imageTag: 'carpentry-curtain',
+    description:
+      'Fix stuck wardrobe telescopic drawer channels and laser-level mount up to 2 curtain rods with heavy wall anchors.',
+    includedTasks: [
+      'Align or replace telescopic channels for up to 2 drawers',
+      'Level-drill & mount up to 2 curtain rod bracket sets',
+      'Secure loose wardrobe handles & magnetic catches',
+      'Vacuum wood dust from drawer tracks after completion',
+    ],
+    excludedTasks: [
+      'Will NOT build brand-new modular cabinets from scratch',
+      'Will NOT cut glass shelves or window panes',
+      'Will NOT drill into concealed live electrical conduits',
+      'Will NOT haul away old wooden furniture',
+    ],
+    allowedAddOns: [
+      { name: '18-Inch Heavy Telescopic Channel Pair', price: 420 },
+      { name: 'Curtain Bracket & Fischer Anchor Kit', price: 180 },
+      { name: 'Stainless Wardrobe Handle Set (2 pcs)', price: 240 },
+    ],
+  },
+];
+
+function newId() {
+  return crypto.randomBytes(12).toString('hex');
+}
+
+function haversineDistanceMeters(coordsA, coordsB) {
+  if (!Array.isArray(coordsA) || !Array.isArray(coordsB) || coordsA.length < 2 || coordsB.length < 2) {
+    return Infinity;
+  }
+  const [lng1, lat1] = coordsA;
+  const [lng2, lat2] = coordsB;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+async function buildSeedState() {
+  const passwordHash = await bcrypt.hash('password123', 8);
+  const now = new Date().toISOString();
+
+  const admin = {
+    _id: newId(),
+    name: 'Manager',
+    email: 'admin@fixflow.in',
+    password: passwordHash,
+    phone: '+91 98290 00001',
+    role: 'admin',
+    tradeRole: 'NONE',
+    isVerified: true,
+    isOnline: true,
+    ratingAverage: 4.8,
+    ratingCount: 0,
+    completedJobsCount: 0,
+    subscriptionPlan: 'none',
+    addressLabel: 'FixFlow Ops HQ, C-Scheme, Jaipur',
+    kycDocumentNote: '',
+    location: { type: 'Point', coordinates: [75.7873, 26.9124] },
+    createdAt: now,
+  };
+
+  const homeownerPro = {
+    _id: newId(),
+    name: 'Homeowner (Pro)',
+    email: 'homeowner@fixflow.in',
+    password: passwordHash,
+    phone: '+91 98290 22001',
+    role: 'homeowner',
+    tradeRole: 'NONE',
+    isVerified: true,
+    isOnline: true,
+    ratingAverage: 4.8,
+    ratingCount: 0,
+    completedJobsCount: 0,
+    subscriptionPlan: 'preventive_pro',
+    addressLabel: 'B-42, Malviya Nagar, Jaipur',
+    kycDocumentNote: '',
+    location: { type: 'Point', coordinates: [75.824, 26.8549] },
+    createdAt: now,
+  };
+
+  const homeownerStd = {
+    _id: newId(),
+    name: 'Homeowner (Standard)',
+    email: 'homeowner2@fixflow.in',
+    password: passwordHash,
+    phone: '+91 98290 22002',
+    role: 'homeowner',
+    tradeRole: 'NONE',
+    isVerified: true,
+    isOnline: true,
+    ratingAverage: 4.8,
+    ratingCount: 0,
+    completedJobsCount: 0,
+    subscriptionPlan: 'none',
+    addressLabel: '18, Vaishali Nagar, Jaipur',
+    kycDocumentNote: '',
+    location: { type: 'Point', coordinates: [75.7441, 26.9114] },
+    createdAt: now,
+  };
+
+  const plumber = {
+    _id: newId(),
+    name: 'Plumber',
+    email: 'plumber@fixflow.in',
+    password: passwordHash,
+    phone: '+91 98290 11001',
+    role: 'technician',
+    tradeRole: 'PLUMBING',
+    isVerified: true,
+    isOnline: true,
+    ratingAverage: 4.9,
+    ratingCount: 42,
+    completedJobsCount: 42,
+    subscriptionPlan: 'none',
+    addressLabel: 'JLN Marg Sector 4, Jaipur',
+    kycDocumentNote: 'Verified Plumber License #JPR-PL-892',
+    location: { type: 'Point', coordinates: [75.812, 26.868] },
+    createdAt: now,
+  };
+
+  const electrician = {
+    _id: newId(),
+    name: 'Electrician',
+    email: 'electrician@fixflow.in',
+    password: passwordHash,
+    phone: '+91 98290 11002',
+    role: 'technician',
+    tradeRole: 'ELECTRICAL',
+    isVerified: true,
+    isOnline: true,
+    ratingAverage: 4.8,
+    ratingCount: 37,
+    completedJobsCount: 37,
+    subscriptionPlan: 'none',
+    addressLabel: 'Tonk Road, Bapu Nagar, Jaipur',
+    kycDocumentNote: 'Verified Wireman Permit #RJ-EL-514',
+    location: { type: 'Point', coordinates: [75.798, 26.885] },
+    createdAt: now,
+  };
+
+  const applianceTech = {
+    _id: newId(),
+    name: 'AC & Appliance Repairer',
+    email: 'appliance@fixflow.in',
+    password: passwordHash,
+    phone: '+91 98290 11003',
+    role: 'technician',
+    tradeRole: 'APPLIANCE_HVAC',
+    isVerified: true,
+    isOnline: true,
+    ratingAverage: 4.9,
+    ratingCount: 29,
+    completedJobsCount: 29,
+    subscriptionPlan: 'none',
+    addressLabel: 'MI Road, Panch Batti, Jaipur',
+    kycDocumentNote: 'Certified HVAC Tech #HV-2209',
+    location: { type: 'Point', coordinates: [75.775, 26.905] },
+    createdAt: now,
+  };
+
+  const carpenter = {
+    _id: newId(),
+    name: 'Carpenter',
+    email: 'carpenter@fixflow.in',
+    password: passwordHash,
+    phone: '+91 98290 11004',
+    role: 'technician',
+    tradeRole: 'CARPENTRY',
+    isVerified: false,
+    isOnline: true,
+    ratingAverage: 4.8,
+    ratingCount: 0,
+    completedJobsCount: 0,
+    subscriptionPlan: 'none',
+    addressLabel: 'Sodala Metro Pillar 92, Jaipur',
+    kycDocumentNote: 'Aadhaar + Jaipur Woodcraft Guild ID #RJ-4418',
+    location: { type: 'Point', coordinates: [75.7873, 26.9124] },
+    createdAt: now,
+  };
+
+  const services = SERVICES_TEMPLATE.map((s) => ({ ...s, _id: newId() }));
+  const acService = services.find((s) => s.tradeRole === 'APPLIANCE_HVAC');
+  const otpPlain = '4829';
+  const otpHash = await bcrypt.hash(otpPlain, 8);
+  const basePrice = acService.fixedPrice;
+  const discountAmount = Math.round(basePrice * 0.15);
+  const totalAmount = basePrice - discountAmount;
+  const threeDaysAgo = new Date(Date.now() - 86400000 * 3);
+
+  const sampleBooking = {
+    _id: newId(),
+    homeownerId: homeownerPro._id,
+    technicianId: applianceTech._id,
+    serviceId: acService._id,
+    tradeRole: acService.tradeRole,
+    serviceLocation: {
+      type: 'Point',
+      coordinates: homeownerPro.location.coordinates,
+      address: homeownerPro.addressLabel,
+    },
+    status: 'COMPLETED',
+    scopeAcceptedByCustomer: true,
+    basePrice,
+    discountAmount,
+    approvedAddOns: [],
+    pendingAddOn: null,
+    totalAmount,
+    paymentStatus: 'RELEASED_TO_TECH',
+    otpHash,
+    otpPlainForOwner: otpPlain,
+    otpAttempts: 1,
+    beforePhotoUrl: null,
+    afterPhotoUrl: null,
+    scopeRefusalFlag: false,
+    disputeReason: '',
+    disputeResolvedNote: '',
+    rating: 5,
+    ratingComment: 'Clean foam wash and zero mess. Preventive Pro log updated!',
+    ratingQuarantined: false,
+    messages: [
+      {
+        _id: newId(),
+        senderId: homeownerPro._id,
+        senderName: homeownerPro.name,
+        senderRole: 'homeowner',
+        text: 'Please use the side balcony tap for the AC outdoor unit wash.',
+        createdAt: threeDaysAgo.toISOString(),
+      },
+      {
+        _id: newId(),
+        senderId: applianceTech._id,
+        senderName: applianceTech.name,
+        senderRole: 'technician',
+        text: 'Sure, jacket installed and pressure verified at 120 PSI.',
+        createdAt: new Date(threeDaysAgo.getTime() + 600000).toISOString(),
+      },
+    ],
+    timeline: [
+      { label: 'Booking created & payment held in escrow', at: threeDaysAgo.toISOString() },
+      {
+        label: 'AC & Appliance Repairer accepted job',
+        at: new Date(threeDaysAgo.getTime() + 120000).toISOString(),
+      },
+      {
+        label: 'Verified completion via 4-digit Secret Code',
+        at: new Date(threeDaysAgo.getTime() + 3600000).toISOString(),
+      },
+    ],
+    createdAt: threeDaysAgo.toISOString(),
+  };
+
+  return {
+    users: [admin, homeownerPro, homeownerStd, plumber, electrician, applianceTech, carpenter],
+    services,
+    bookings: [sampleBooking],
+  };
+}
+
+async function getDb() {
+  const store = getStore(STATE_STORE);
+  const existing = await store.getWithMetadata(STATE_KEY, { type: 'json' });
+  if (existing && existing.data) {
+    return { store, db: existing.data, etag: existing.etag };
+  }
+  const seeded = await buildSeedState();
+  await store.setJSON(STATE_KEY, seeded, { onlyIfNew: true });
+  const fresh = await store.getWithMetadata(STATE_KEY, { type: 'json' });
+  return { store, db: fresh.data, etag: fresh.etag };
+}
+
+async function mutateDb(mutator) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const { store, db, etag } = await getDb();
+    const result = await mutator(db);
+    if (result && result.abort) {
+      return result;
+    }
+    const writeRes = await store.setJSON(STATE_KEY, db, { onlyIfMatch: etag });
+    if (writeRes.modified) {
+      return result;
+    }
+  }
+  throw new Error('Concurrent update conflict, please retry.');
+}
+
+function sanitizeUser(u) {
+  if (!u) return null;
+  const { password, ...rest } = u;
+  return rest;
+}
+
+function signToken(user) {
+  return jwt.sign({ id: user._id, role: user.role, email: user.email }, JWT_SECRET, {
+    expiresIn: '7d',
+  });
+}
+
+function getAuthUser(req, db) {
+  const auth = req.headers.get('authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  if (!token) return null;
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    return db.users.find((u) => u._id === decoded.id) || null;
+  } catch {
+    return null;
+  }
+}
+
+function populateBooking(booking, db, viewerUser) {
+  const homeowner = db.users.find((u) => u._id === booking.homeownerId);
+  const technician = booking.technicianId
+    ? db.users.find((u) => u._id === booking.technicianId)
+    : null;
+  const service = db.services.find((s) => s._id === booking.serviceId) || null;
+
+  const out = {
+    ...booking,
+    homeownerId: homeowner
+      ? {
+          _id: homeowner._id,
+          name: homeowner.name,
+          email: homeowner.email,
+          phone: homeowner.phone,
+          subscriptionPlan: homeowner.subscriptionPlan,
+          addressLabel: homeowner.addressLabel,
+          location: homeowner.location,
+        }
+      : null,
+    technicianId: technician
+      ? {
+          _id: technician._id,
+          name: technician.name,
+          email: technician.email,
+          phone: technician.phone,
+          tradeRole: technician.tradeRole,
+          ratingAverage: technician.ratingAverage,
+          completedJobsCount: technician.completedJobsCount,
+          isOnline: technician.isOnline,
+          isVerified: technician.isVerified,
+          location: technician.location,
+        }
+      : null,
+    serviceId: service,
+  };
+
+  delete out.otpHash;
+  if (!viewerUser || viewerUser._id !== booking.homeownerId) {
+    delete out.otpPlainForOwner;
+  }
+  return out;
+}
+
+function json(data, status = 200) {
+  return Response.json(data, {
+    status,
+    headers: { 'Cache-Control': 'no-store' },
+  });
+}
+
+async function saveUploadFile(file) {
+  if (!file || typeof file.arrayBuffer !== 'function') {
+    throw new Error('Please upload an image file.');
+  }
+  if (file.type && !file.type.startsWith('image/')) {
+    throw new Error('Only image files (JPG, PNG, WEBP) are allowed.');
+  }
+  const ext = (file.name && file.name.includes('.') ? file.name.split('.').pop() : 'jpg').toLowerCase();
+  const safeExt = ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext) ? ext : 'jpg';
+  const filename = `fixflow-${Date.now()}-${Math.round(Math.random() * 1e6)}.${safeExt}`;
+  const uploads = getStore(UPLOADS_STORE);
+  await uploads.set(filename, await file.arrayBuffer(), {
+    metadata: { contentType: file.type || 'image/jpeg' },
+  });
+  return `/uploads/${filename}`;
+}
+
+export default async (req) => {
+  try {
+    const url = new URL(req.url);
+    const pathname = url.pathname;
+    const method = req.method.toUpperCase();
+
+    // Serve uploaded Before/After photos from Netlify Blobs
+    if (method === 'GET' && pathname.startsWith('/uploads/')) {
+      const key = pathname.slice('/uploads/'.length);
+      const uploads = getStore(UPLOADS_STORE);
+      const entry = await uploads.getWithMetadata(key, { type: 'arrayBuffer' });
+      if (!entry) return new Response('Image not found', { status: 404 });
+      return new Response(entry.data, {
+        headers: {
+          'Content-Type': entry.metadata?.contentType || 'image/jpeg',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/health') {
+      return json({
+        ok: true,
+        service: 'FixFlow API (Netlify + Blobs)',
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    // Services Catalog
+    if (method === 'GET' && pathname === '/api/services') {
+      const { db } = await getDb();
+      const tradeRole = url.searchParams.get('tradeRole');
+      const services =
+        tradeRole && tradeRole !== 'ALL'
+          ? db.services.filter((s) => s.tradeRole === tradeRole)
+          : db.services;
+      return json({ services, tradeRules: TRADE_RULES });
+    }
+
+    // Demo Quick Login
+    if (method === 'POST' && pathname === '/api/demo/quick-login') {
+      const { email } = await req.json();
+      if (!email) return json({ message: 'Demo account email is required.' }, 400);
+      const { db } = await getDb();
+      const user = db.users.find((u) => u.email === email.toLowerCase().trim());
+      if (!user) return json({ message: `Account ${email} not found. Try Reset Demo.` }, 404);
+      return json({ token: signToken(user), user: sanitizeUser(user) });
+    }
+
+    // Demo Reset
+    if (method === 'POST' && pathname === '/api/demo/reset') {
+      const store = getStore(STATE_STORE);
+      const seeded = await buildSeedState();
+      await store.setJSON(STATE_KEY, seeded);
+      return json({
+        message: 'Demo data reset to clean Jaipur seed state.',
+        usersCount: seeded.users.length,
+        servicesCount: seeded.services.length,
+      });
+    }
+
+    // Auth: Register
+    if (method === 'POST' && pathname === '/api/auth/register') {
+      const body = await req.json();
+      const {
+        name,
+        email,
+        password,
+        phone,
+        role = 'homeowner',
+        tradeRole = 'NONE',
+        addressLabel = 'Jaipur, Rajasthan',
+        lat = 26.9124,
+        lng = 75.7873,
+        kycDocumentNote = '',
+      } = body;
+
+      if (!name || !email || !password || !phone) {
+        return json({ message: 'Name, email, password, and phone are required.' }, 400);
+      }
+      if (!['homeowner', 'technician'].includes(role)) {
+        return json({ message: 'Registration role must be homeowner or technician.' }, 400);
+      }
+      if (
+        role === 'technician' &&
+        !['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'].includes(tradeRole)
+      ) {
+        return json({ message: 'Please select a valid specialist trade for technician registration.' }, 400);
+      }
+
+      const passwordHash = await bcrypt.hash(password, 8);
+      const cleanEmail = email.toLowerCase().trim();
+      const parsedLng = Number.isFinite(Number(lng)) ? Number(lng) : 75.7873;
+      const parsedLat = Number.isFinite(Number(lat)) ? Number(lat) : 26.9124;
+
+      const res = await mutateDb((db) => {
+        if (db.users.some((u) => u.email === cleanEmail)) {
+          return { abort: true, status: 409, message: 'An account with this email already exists.' };
+        }
+        const user = {
+          _id: newId(),
+          name: name.trim(),
+          email: cleanEmail,
+          password: passwordHash,
+          phone: phone.trim(),
+          role,
+          tradeRole: role === 'technician' ? tradeRole : 'NONE',
+          isVerified: role === 'homeowner',
+          isOnline: true,
+          ratingAverage: 4.8,
+          ratingCount: 0,
+          completedJobsCount: 0,
+          subscriptionPlan: 'none',
+          addressLabel: addressLabel.trim(),
+          kycDocumentNote:
+            kycDocumentNote.trim() || (role === 'technician' ? 'Self-submitted ID & Trade Certificate' : ''),
+          location: { type: 'Point', coordinates: [parsedLng, parsedLat] },
+          createdAt: new Date().toISOString(),
+        };
+        db.users.push(user);
+        return { user };
+      });
+
+      if (res.abort) return json({ message: res.message }, res.status);
+      return json({ token: signToken(res.user), user: sanitizeUser(res.user) }, 201);
+    }
+
+    // Auth: Login
+    if (method === 'POST' && pathname === '/api/auth/login') {
+      const { email, password } = await req.json();
+      if (!email || !password) return json({ message: 'Email and password are required.' }, 400);
+      const { db } = await getDb();
+      const user = db.users.find((u) => u.email === email.toLowerCase().trim());
+      if (!user) return json({ message: 'Invalid email or password.' }, 401);
+      const valid = await bcrypt.compare(password, user.password);
+      if (!valid) return json({ message: 'Invalid email or password.' }, 401);
+      return json({ token: signToken(user), user: sanitizeUser(user) });
+    }
+
+    // Auth: Me
+    if (method === 'GET' && pathname === '/api/auth/me') {
+      const { db } = await getDb();
+      const user = getAuthUser(req, db);
+      if (!user) return json({ message: 'Authentication required' }, 401);
+      return json({ user: sanitizeUser(user) });
+    }
+
+    // Auth: Subscription
+    if (method === 'PATCH' && pathname === '/api/auth/subscription') {
+      const { subscriptionPlan } = await req.json();
+      if (!['none', 'preventive_pro'].includes(subscriptionPlan)) {
+        return json({ message: 'Invalid subscription plan.' }, 400);
+      }
+      const res = await mutateDb((db) => {
+        const user = getAuthUser(req, db);
+        if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+        user.subscriptionPlan = subscriptionPlan;
+        return { user };
+      });
+      if (res.abort) return json({ message: res.message }, res.status);
+      return json({ user: sanitizeUser(res.user) });
+    }
+
+    // Auth: Online status
+    if (method === 'PATCH' && pathname === '/api/auth/online-status') {
+      const { isOnline } = await req.json();
+      const res = await mutateDb((db) => {
+        const user = getAuthUser(req, db);
+        if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+        if (user.role !== 'technician') {
+          return { abort: true, status: 403, message: 'Only technicians can toggle online status.' };
+        }
+        user.isOnline = Boolean(isOnline);
+        return { user };
+      });
+      if (res.abort) return json({ message: res.message }, res.status);
+      return json({ user: sanitizeUser(res.user) });
+    }
+
+    // Auth: Location
+    if (method === 'PATCH' && pathname === '/api/auth/location') {
+      const { lat, lng } = await req.json();
+      const parsedLat = Number(lat);
+      const parsedLng = Number(lng);
+      if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
+        return json({ message: 'Valid lat and lng numbers are required.' }, 400);
+      }
+      const res = await mutateDb((db) => {
+        const user = getAuthUser(req, db);
+        if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+        user.location = { type: 'Point', coordinates: [parsedLng, parsedLat] };
+        return { user };
+      });
+      if (res.abort) return json({ message: res.message }, res.status);
+      return json({ user: sanitizeUser(res.user) });
+    }
+
+    // Bookings: GET
+    if (method === 'GET' && pathname === '/api/bookings') {
+      const { db } = await getDb();
+      const user = getAuthUser(req, db);
+      if (!user) return json({ message: 'Authentication required' }, 401);
+
+      const sorted = [...db.bookings].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+
+      if (user.role === 'homeowner') {
+        const bookings = sorted
+          .filter((b) => b.homeownerId === user._id)
+          .map((b) => populateBooking(b, db, user));
+        return json({ bookings });
+      }
+
+      if (user.role === 'technician') {
+        const assignedBookings = sorted
+          .filter((b) => b.technicianId === user._id)
+          .map((b) => populateBooking(b, db, user));
+
+        let availableJobs = [];
+        if (user.isVerified && user.isOnline && user.tradeRole !== 'NONE') {
+          availableJobs = sorted
+            .filter((b) => b.status === 'REQUESTED' && b.tradeRole === user.tradeRole)
+            .map((b) => {
+              const dist = haversineDistanceMeters(
+                user.location.coordinates,
+                b.serviceLocation.coordinates
+              );
+              return { ...populateBooking(b, db, user), distanceMeters: dist };
+            })
+            .filter((b) => b.distanceMeters <= 15000);
+        }
+        return json({ assignedBookings, availableJobs });
+      }
+
+      const bookings = sorted.map((b) => populateBooking(b, db, user));
+      return json({ bookings });
+    }
+
+    // Bookings: CREATE
+    if (method === 'POST' && pathname === '/api/bookings') {
+      const body = await req.json();
+      const { serviceId, address, lat, lng, scopeAccepted } = body;
+      if (!scopeAccepted) {
+        return json(
+          {
+            message:
+              'You must tick the Scope-Lock agreement confirming the worker will only perform the booked task.',
+          },
+          400
+        );
+      }
+
+      const otpPlain = String(Math.floor(1000 + Math.random() * 9000));
+      const otpHash = await bcrypt.hash(otpPlain, 8);
+
+      const res = await mutateDb((db) => {
+        const user = getAuthUser(req, db);
+        if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+        if (user.role !== 'homeowner') {
+          return { abort: true, status: 403, message: 'Only homeowners can create bookings.' };
+        }
+        const service = db.services.find((s) => s._id === serviceId);
+        if (!service) return { abort: true, status: 404, message: 'Selected repair service not found.' };
+
+        const coords = [
+          Number.isFinite(Number(lng)) ? Number(lng) : user.location.coordinates[0],
+          Number.isFinite(Number(lat)) ? Number(lat) : user.location.coordinates[1],
+        ];
+        const cleanAddress = (address || user.addressLabel || 'Jaipur, Rajasthan').trim();
+        const basePrice = service.fixedPrice;
+        const discountAmount =
+          user.subscriptionPlan === 'preventive_pro' ? Math.round(basePrice * 0.15) : 0;
+        const totalAmount = basePrice - discountAmount;
+        const now = new Date().toISOString();
+
+        const booking = {
+          _id: newId(),
+          homeownerId: user._id,
+          technicianId: null,
+          serviceId: service._id,
+          tradeRole: service.tradeRole,
+          serviceLocation: { type: 'Point', coordinates: coords, address: cleanAddress },
+          status: 'REQUESTED',
+          scopeAcceptedByCustomer: true,
+          basePrice,
+          discountAmount,
+          approvedAddOns: [],
+          pendingAddOn: null,
+          totalAmount,
+          paymentStatus: 'HELD_IN_ESCROW',
+          otpHash,
+          otpPlainForOwner: otpPlain,
+          otpAttempts: 0,
+          beforePhotoUrl: null,
+          afterPhotoUrl: null,
+          scopeRefusalFlag: false,
+          disputeReason: '',
+          disputeResolvedNote: '',
+          rating: null,
+          ratingComment: '',
+          ratingQuarantined: false,
+          messages: [],
+          timeline: [{ label: `Booking placed (₹${totalAmount} held in escrow)`, at: now }],
+          createdAt: now,
+        };
+        db.bookings.push(booking);
+
+        const matchedTechniciansCount = db.users.filter(
+          (u) =>
+            u.role === 'technician' &&
+            u.tradeRole === service.tradeRole &&
+            u.isVerified &&
+            u.isOnline &&
+            haversineDistanceMeters(u.location.coordinates, coords) <= 15000
+        ).length;
+
+        return { booking: populateBooking(booking, db, user), matchedTechniciansCount };
+      });
+
+      if (res.abort) return json({ message: res.message }, res.status);
+      return json(
+        { booking: res.booking, matchedTechniciansCount: res.matchedTechniciansCount },
+        201
+      );
+    }
+
+    // Booking sub-routes: /api/bookings/:id/:action
+    const bookingMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/([^/]+)$/);
+    if (bookingMatch) {
+      const [, bookingId, action] = bookingMatch;
+
+      // ACCEPT (Atomic via ETag retry)
+      if (method === 'PATCH' && action === 'accept') {
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          if (user.role !== 'technician') return { abort: true, status: 403, message: 'Technicians only.' };
+          if (!user.isVerified) {
+            return {
+              abort: true,
+              status: 403,
+              message: 'Your KYC verification is pending Manager approval before you can accept jobs.',
+            };
+          }
+          if (!user.isOnline) {
+            return { abort: true, status: 400, message: 'Switch to Online mode before accepting jobs.' };
+          }
+          const booking = db.bookings.find(
+            (b) => b._id === bookingId && b.status === 'REQUESTED' && b.tradeRole === user.tradeRole
+          );
+          if (!booking) {
+            return {
+              abort: true,
+              status: 409,
+              message: 'Too late! This job was already claimed by another verified worker or cancelled.',
+            };
+          }
+          booking.status = 'ASSIGNED';
+          booking.technicianId = user._id;
+          booking.timeline.push({
+            label: `Accepted by ${user.name} (atomic lock)`,
+            at: new Date().toISOString(),
+          });
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking });
+      }
+
+      // ARRIVE (Geofence <= 100m or demoBypass)
+      if (method === 'PATCH' && action === 'arrive') {
+        const body = await req.json().catch(() => ({}));
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.technicianId !== user._id) {
+            return { abort: true, status: 403, message: 'You are not assigned to this booking.' };
+          }
+          if (booking.status !== 'ASSIGNED') {
+            return { abort: true, status: 400, message: `Cannot mark arrival from status ${booking.status}.` };
+          }
+
+          let techCoords = user.location.coordinates;
+          if (body.demoBypass) {
+            const [custLng, custLat] = booking.serviceLocation.coordinates;
+            techCoords = [custLng + 0.0001, custLat + 0.00008];
+            user.location = { type: 'Point', coordinates: techCoords };
+          } else if (Number.isFinite(Number(body.lat)) && Number.isFinite(Number(body.lng))) {
+            techCoords = [Number(body.lng), Number(body.lat)];
+            user.location = { type: 'Point', coordinates: techCoords };
+          }
+
+          const distanceMeters = haversineDistanceMeters(
+            techCoords,
+            booking.serviceLocation.coordinates
+          );
+          if (!body.demoBypass && distanceMeters > 100) {
+            return {
+              abort: true,
+              status: 400,
+              message: `Geofence blocked: You are ${distanceMeters}m away from the customer's house (must be within 100m). Use "Pretend I Am at the Door" to test on laptop.`,
+            };
+          }
+
+          booking.status = 'ARRIVED';
+          booking.timeline.push({
+            label: body.demoBypass
+              ? 'Technician arrived at doorstep (Doorstep GPS simulated)'
+              : `Technician arrived within ${distanceMeters}m geofence`,
+            at: new Date().toISOString(),
+          });
+          return { booking: populateBooking(booking, db, user), distanceMeters };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking, distanceMeters: res.distanceMeters });
+      }
+
+      // BEFORE PHOTO
+      if (method === 'POST' && action === 'before-photo') {
+        const fd = await req.formData();
+        const file = fd.get('photo');
+        const photoUrl = await saveUploadFile(file);
+
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.technicianId !== user._id) {
+            return { abort: true, status: 403, message: 'Not assigned to this booking.' };
+          }
+          if (booking.status !== 'ARRIVED') {
+            return {
+              abort: true,
+              status: 400,
+              message: 'You must mark arrival before uploading the Before Photo.',
+            };
+          }
+          booking.beforePhotoUrl = photoUrl;
+          booking.beforePhotoMeta = {
+            lat: user.location.coordinates[1],
+            lng: user.location.coordinates[0],
+            capturedAt: new Date().toISOString(),
+          };
+          booking.status = 'IN_PROGRESS';
+          booking.timeline.push({
+            label: 'Before Photo uploaded — repair started',
+            at: new Date().toISOString(),
+          });
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking });
+      }
+
+      // REQUEST SPARE PART ADDON
+      if (method === 'POST' && action === 'addon') {
+        const { addOnName } = await req.json();
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.technicianId !== user._id) {
+            return { abort: true, status: 403, message: 'Not assigned to this booking.' };
+          }
+          if (booking.status !== 'IN_PROGRESS') {
+            return {
+              abort: true,
+              status: 400,
+              message: 'Spare parts can only be requested while repair is In Progress.',
+            };
+          }
+          const service = db.services.find((s) => s._id === booking.serviceId);
+          const allowedItem = service?.allowedAddOns?.find((a) => a.name === addOnName);
+          if (!allowedItem) {
+            return {
+              abort: true,
+              status: 400,
+              message: 'Only spare parts from the fixed Admin-capped rate card are allowed.',
+            };
+          }
+          booking.pendingAddOn = { name: allowedItem.name, price: allowedItem.price };
+          booking.status = 'ADDON_PENDING';
+          booking.timeline.push({
+            label: `Spare part requested: ${allowedItem.name} (₹${allowedItem.price})`,
+            at: new Date().toISOString(),
+          });
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking });
+      }
+
+      // RESPOND TO SPARE PART ADDON
+      if (method === 'PATCH' && action === 'addon-respond') {
+        const { approve } = await req.json();
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.homeownerId !== user._id) {
+            return { abort: true, status: 403, message: 'Not your booking.' };
+          }
+          if (booking.status !== 'ADDON_PENDING' || !booking.pendingAddOn) {
+            return { abort: true, status: 400, message: 'No pending spare part request to respond to.' };
+          }
+          const part = booking.pendingAddOn;
+          if (approve) {
+            booking.approvedAddOns.push({ name: part.name, price: part.price });
+            booking.totalAmount += part.price;
+            booking.timeline.push({
+              label: `Customer approved spare part: ${part.name} (+₹${part.price} added to escrow)`,
+              at: new Date().toISOString(),
+            });
+          } else {
+            booking.timeline.push({
+              label: `Customer declined spare part: ${part.name}`,
+              at: new Date().toISOString(),
+            });
+          }
+          booking.pendingAddOn = null;
+          booking.status = 'IN_PROGRESS';
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking });
+      }
+
+      // COMPLETE WITH AFTER PHOTO + 4-DIGIT OTP
+      if (method === 'POST' && action === 'complete') {
+        const fd = await req.formData();
+        const file = fd.get('photo');
+        const otp = String(fd.get('otp') || '').trim();
+        if (!/^\d{4}$/.test(otp)) {
+          return json({ message: 'Enter the valid 4-digit Secret Code from the customer.' }, 400);
+        }
+
+        // Check OTP before saving blob if possible, or verify inside mutateDb
+        const { db: previewDb } = await getDb();
+        const previewBooking = previewDb.bookings.find((b) => b._id === bookingId);
+        if (!previewBooking) return json({ message: 'Booking not found' }, 404);
+        if (previewBooking.otpAttempts >= 3) {
+          return json(
+            {
+              message:
+                'Maximum OTP attempts (3) reached. Use "Customer Refusing Secret Code — Report Problem" to escalate to Manager.',
+            },
+            429
+          );
+        }
+        const isMatch = await bcrypt.compare(otp, previewBooking.otpHash);
+        const photoUrl = isMatch ? await saveUploadFile(file) : null;
+
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.technicianId !== user._id) {
+            return { abort: true, status: 403, message: 'Not assigned to this booking.' };
+          }
+          if (booking.status !== 'IN_PROGRESS') {
+            return {
+              abort: true,
+              status: 400,
+              message: `Cannot complete job from status ${booking.status}.`,
+            };
+          }
+          if (!booking.beforePhotoUrl) {
+            return { abort: true, status: 400, message: 'Before Photo is mandatory before completion.' };
+          }
+          if (!isMatch) {
+            booking.otpAttempts += 1;
+            return {
+              abort: false,
+              wrongOtp: true,
+              remaining: Math.max(0, 3 - booking.otpAttempts),
+            };
+          }
+          booking.afterPhotoUrl = photoUrl;
+          booking.afterPhotoMeta = {
+            lat: user.location.coordinates[1],
+            lng: user.location.coordinates[0],
+            capturedAt: new Date().toISOString(),
+          };
+          booking.status = 'COMPLETED';
+          booking.paymentStatus = 'RELEASED_TO_TECH';
+          booking.timeline.push({
+            label: `Completed with After Photo & 4-digit Secret Code. ₹${booking.totalAmount} released to worker.`,
+            at: new Date().toISOString(),
+          });
+          user.completedJobsCount = (user.completedJobsCount || 0) + 1;
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        if (res.wrongOtp) {
+          return json(
+            { message: `Incorrect 4-digit Secret Code (${res.remaining} attempts remaining).` },
+            400
+          );
+        }
+        return json({ booking: res.booking });
+      }
+
+      // DISPUTE OTP (OTP Hostage Override)
+      if (method === 'POST' && action === 'dispute-otp') {
+        const fd = await req.formData();
+        const file = fd.get('photo');
+        const reason = String(fd.get('reason') || '').trim();
+        const photoUrl = await saveUploadFile(file);
+
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.technicianId !== user._id) {
+            return { abort: true, status: 403, message: 'Not assigned to this booking.' };
+          }
+          if (!['IN_PROGRESS', 'ADDON_PENDING'].includes(booking.status)) {
+            return {
+              abort: true,
+              status: 400,
+              message: 'OTP dispute can only be triggered during active repair.',
+            };
+          }
+          booking.afterPhotoUrl = photoUrl;
+          booking.afterPhotoMeta = {
+            lat: user.location.coordinates[1],
+            lng: user.location.coordinates[0],
+            capturedAt: new Date().toISOString(),
+          };
+          booking.pendingAddOn = null;
+          booking.status = 'OTP_DISPUTE_HOLD';
+          booking.paymentStatus = 'DISPUTE_FROZEN';
+          booking.scopeRefusalFlag = true;
+          booking.disputeReason =
+            reason || 'Customer demanded unbooked free extra work and withheld the 4-digit Secret Code.';
+          booking.timeline.push({
+            label: 'Worker uploaded After Photo & reported Secret Code refusal — escalated to Manager',
+            at: new Date().toISOString(),
+          });
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking });
+      }
+
+      // RATE WORKER (Revenge Rating Quarantine Shield)
+      if (method === 'POST' && action === 'rate') {
+        const { rating, comment } = await req.json();
+        const numRating = Number(rating);
+        if (!Number.isInteger(numRating) || numRating < 1 || numRating > 5) {
+          return json({ message: 'Rating must be between 1 and 5 stars.' }, 400);
+        }
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.homeownerId !== user._id) return { abort: true, status: 403, message: 'Not your booking.' };
+          if (!['COMPLETED', 'OTP_DISPUTE_HOLD'].includes(booking.status)) {
+            return { abort: true, status: 400, message: 'You can only rate finished or disputed jobs.' };
+          }
+          if (booking.rating !== null) {
+            return { abort: true, status: 400, message: 'You have already submitted a rating for this repair.' };
+          }
+          const isRevengeRating = booking.scopeRefusalFlag && numRating < 3;
+          booking.rating = numRating;
+          booking.ratingComment = (comment || '').trim();
+          booking.ratingQuarantined = isRevengeRating;
+          booking.timeline.push({
+            label: isRevengeRating
+              ? `Customer left ${numRating}★ rating during scope dispute — auto-quarantined to protect worker`
+              : `Customer rated repair ${numRating}★`,
+            at: new Date().toISOString(),
+          });
+          if (!isRevengeRating && booking.technicianId) {
+            const tech = db.users.find((u) => u._id === booking.technicianId);
+            if (tech) {
+              const count = tech.ratingCount || 1;
+              tech.ratingAverage = Number(((tech.ratingAverage * count + numRating) / (count + 1)).toFixed(2));
+              tech.ratingCount = count + 1;
+            }
+          }
+          return { booking: populateBooking(booking, db, user), quarantined: isRevengeRating };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking, quarantined: res.quarantined });
+      }
+
+      // JOB CHAT MESSAGES
+      if (method === 'POST' && action === 'messages') {
+        const { text } = await req.json();
+        const cleanText = String(text || '').trim();
+        if (!cleanText) return json({ message: 'Message cannot be empty.' }, 400);
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          const isAllowed =
+            booking.homeownerId === user._id ||
+            booking.technicianId === user._id ||
+            user.role === 'admin';
+          if (!isAllowed) {
+            return { abort: true, status: 403, message: 'Not authorized to message on this booking.' };
+          }
+          booking.messages.push({
+            _id: newId(),
+            senderId: user._id,
+            senderName: user.name,
+            senderRole: user.role,
+            text: cleanText,
+            createdAt: new Date().toISOString(),
+          });
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking }, 201);
+      }
+    }
+
+    // ADMIN ROUTES
+    if (method === 'GET' && pathname === '/api/admin/overview') {
+      const { db } = await getDb();
+      const user = getAuthUser(req, db);
+      if (!user) return json({ message: 'Authentication required' }, 401);
+      if (user.role !== 'admin') return json({ message: 'Access forbidden for your role' }, 403);
+
+      const technicians = db.users
+        .filter((u) => u.role === 'technician')
+        .sort((a, b) => Number(a.isVerified) - Number(b.isVerified))
+        .map(sanitizeUser);
+
+      const cleanBookings = [...db.bookings]
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        .map((b) => populateBooking(b, db, user));
+
+      const stats = {
+        totalBookings: cleanBookings.length,
+        completedJobs: cleanBookings.filter((b) => b.status === 'COMPLETED').length,
+        activeJobs: cleanBookings.filter((b) =>
+          ['REQUESTED', 'ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING'].includes(b.status)
+        ).length,
+        disputeCount: cleanBookings.filter((b) => b.status === 'OTP_DISPUTE_HOLD').length,
+        pendingKycCount: technicians.filter((t) => !t.isVerified).length,
+        heldEscrowAmount: cleanBookings
+          .filter((b) => b.paymentStatus === 'HELD_IN_ESCROW' || b.paymentStatus === 'DISPUTE_FROZEN')
+          .reduce((sum, b) => sum + (b.totalAmount || 0), 0),
+        releasedPayoutAmount: cleanBookings
+          .filter((b) => b.paymentStatus === 'RELEASED_TO_TECH')
+          .reduce((sum, b) => sum + (b.totalAmount || 0), 0),
+      };
+
+      const disputes = cleanBookings.filter(
+        (b) => b.status === 'OTP_DISPUTE_HOLD' || b.ratingQuarantined || b.scopeRefusalFlag
+      );
+
+      return json({ stats, technicians, disputes, bookings: cleanBookings });
+    }
+
+    const techVerifyMatch = pathname.match(/^\/api\/admin\/technicians\/([^/]+)\/verify$/);
+    if (method === 'PATCH' && techVerifyMatch) {
+      const techId = techVerifyMatch[1];
+      const body = await req.json().catch(() => ({}));
+      const res = await mutateDb((db) => {
+        const user = getAuthUser(req, db);
+        if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+        if (user.role !== 'admin') return { abort: true, status: 403, message: 'Admin only' };
+        const tech = db.users.find((u) => u._id === techId && u.role === 'technician');
+        if (!tech) return { abort: true, status: 404, message: 'Technician not found' };
+        tech.isVerified = body.isVerified !== undefined ? Boolean(body.isVerified) : true;
+        return { technician: sanitizeUser(tech) };
+      });
+      if (res.abort) return json({ message: res.message }, res.status);
+      return json({ technician: res.technician });
+    }
+
+    const resolveMatch = pathname.match(/^\/api\/admin\/bookings\/([^/]+)\/resolve-dispute$/);
+    if (method === 'PATCH' && resolveMatch) {
+      const bookingId = resolveMatch[1];
+      const body = await req.json().catch(() => ({}));
+      const res = await mutateDb((db) => {
+        const user = getAuthUser(req, db);
+        if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+        if (user.role !== 'admin') return { abort: true, status: 403, message: 'Admin only' };
+        const booking = db.bookings.find((b) => b._id === bookingId);
+        if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+        if (booking.status !== 'OTP_DISPUTE_HOLD') {
+          return { abort: true, status: 400, message: 'Booking is not currently in OTP dispute hold.' };
+        }
+        booking.status = 'COMPLETED';
+        booking.paymentStatus = 'RELEASED_TO_TECH';
+        booking.disputeResolvedNote =
+          (body.note || '').trim() ||
+          'Manager verified Before & After photo evidence. Scope honored; payout released to worker.';
+        if (booking.rating !== null && booking.rating < 3) {
+          booking.ratingQuarantined = true;
+        }
+        booking.timeline.push({
+          label: `Manager audited photos & released ₹${booking.totalAmount} payout to worker`,
+          at: new Date().toISOString(),
+        });
+        if (booking.technicianId) {
+          const tech = db.users.find((u) => u._id === booking.technicianId);
+          if (tech) tech.completedJobsCount = (tech.completedJobsCount || 0) + 1;
+        }
+        return { booking: populateBooking(booking, db, user) };
+      });
+      if (res.abort) return json({ message: res.message }, res.status);
+      return json({ booking: res.booking });
+    }
+
+    return json({ message: `Route not found: ${method} ${pathname}` }, 404);
+  } catch (err) {
+    console.error('[Netlify API Error]', err);
+    return json({ message: err.message || 'Internal server error' }, 500);
+  }
+};
+
+export const config = {
+  path: ['/api/*', '/uploads/*'],
+};

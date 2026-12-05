@@ -1,0 +1,18 @@
+{
+  "name": "fixflow-root",
+  "version": "1.0.0",
+  "description": "FixFlow - Smart Home Maintenance & On-Demand Repair Platform (Abhisek Kar, Arni Dubey, Divyanshu Banga)",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "build": "npm --prefix client install && npm --prefix client run build",
+    "seed": "node server/seed.js",
+    "start": "node server/server.js",
+    "dev:server": "node server/server.js",
+    "dev:client": "npm --prefix client run dev"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^8.1.2",
+    "bcryptjs": "^2.4.3",
+    "jsonwebtoken": "^9.0.2"
+  }
+}

@@ -1,0 +1,564 @@
+import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { io } from 'socket.io-client';
+import { CheckCircle2, AlertCircle, Info } from 'lucide-react';
+import { apiRequest, getStoredToken, setStoredToken } from './api/client';
+import TeacherDemoBar from './components/TeacherDemoBar';
+import SiteNavbar from './components/SiteNavbar';
+import LandingPage from './components/LandingPage';
+import HowItWorksPage from './components/HowItWorksPage';
+import BookingScopeModal from './components/BookingScopeModal';
+import BlueprintModal from './components/BlueprintModal';
+import AuthModal from './components/AuthModal';
+import HomeownerPortal from './components/HomeownerPortal';
+import WorkerDashboard from './components/WorkerDashboard';
+import AdminDashboard from './components/AdminDashboard';
+
+const VALID_PATHS = ['/', '/book', '/how-it-works', '/worker', '/admin'];
+
+function normalizePath(pathname) {
+  return VALID_PATHS.includes(pathname) ? pathname : '/';
+}
+
+export default function App() {
+  const [currentPath, setCurrentPath] = useState(() => normalizePath(window.location.pathname));
+  const [bookInitialTrade, setBookInitialTrade] = useState('ALL');
+  const [bookingModalService, setBookingModalService] = useState(null);
+
+  const [user, setUser] = useState(null);
+  const [services, setServices] = useState([]);
+  const [tradeRules, setTradeRules] = useState([]);
+  const [bookings, setBookings] = useState([]);
+  const [availableJobs, setAvailableJobs] = useState([]);
+  const [assignedBookings, setAssignedBookings] = useState([]);
+  const [adminOverview, setAdminOverview] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [switchingEmail, setSwitchingEmail] = useState('');
+  const [resetting, setResetting] = useState(false);
+  const [blueprintOpen, setBlueprintOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [socketConnected, setSocketConnected] = useState(false);
+  const [toasts, setToasts] = useState([]);
+
+  const socketRef = useRef(null);
+  const userRef = useRef(null);
+  userRef.current = user;
+
+  const navigate = useCallback((toPath, options = {}) => {
+    const clean = normalizePath(toPath);
+    if (options.trade) {
+      setBookInitialTrade(options.trade);
+    }
+    if (window.location.pathname !== clean) {
+      window.history.pushState({}, '', clean);
+    }
+    setCurrentPath(clean);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => {
+      setCurrentPath(normalizePath(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const notify = useCallback((message, type = 'success') => {
+    const id = `${Date.now()}-${Math.random()}`;
+    setToasts((prev) => [...prev.slice(-3), { id, message, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4800);
+  }, []);
+
+  const loadServices = useCallback(async () => {
+    const res = await apiRequest('/api/services');
+    setServices(res.services || []);
+    setTradeRules(res.tradeRules || []);
+  }, []);
+
+  const refreshRoleData = useCallback(async (activeUser) => {
+    const targetUser = activeUser || userRef.current;
+    if (!targetUser) return;
+
+    if (targetUser.role === 'homeowner') {
+      const res = await apiRequest('/api/bookings');
+      setBookings(res.bookings || []);
+    } else if (targetUser.role === 'technician') {
+      const res = await apiRequest('/api/bookings');
+      setAssignedBookings(res.assignedBookings || []);
+      setAvailableJobs(res.availableJobs || []);
+    } else if (targetUser.role === 'admin') {
+      const res = await apiRequest('/api/admin/overview');
+      setAdminOverview(res);
+    }
+  }, []);
+
+  const applySession = useCallback(
+    async ({ token, user: nextUser }, { routeForRole = false } = {}) => {
+      setStoredToken(token);
+      setUser(nextUser);
+      userRef.current = nextUser;
+      await refreshRoleData(nextUser);
+
+      if (routeForRole) {
+        if (nextUser.role === 'technician') navigate('/worker');
+        else if (nextUser.role === 'admin') navigate('/admin');
+        else if (currentPath === '/worker' || currentPath === '/admin') navigate('/book');
+      }
+    },
+    [refreshRoleData, navigate, currentPath]
+  );
+
+  // Initial load: restore session or auto-start with Homeowner (Pro)
+  useEffect(() => {
+    let cancelled = false;
+    async function bootstrap() {
+      try {
+        await loadServices();
+        const existingToken = getStoredToken();
+        if (existingToken) {
+          try {
+            const meRes = await apiRequest('/api/auth/me');
+            if (!cancelled) {
+              setUser(meRes.user);
+              userRef.current = meRes.user;
+              await refreshRoleData(meRes.user);
+            }
+            return;
+          } catch {
+            setStoredToken('');
+          }
+        }
+        const demoRes = await apiRequest('/api/demo/quick-login', {
+          method: 'POST',
+          body: { email: 'homeowner@fixflow.in' },
+        });
+        if (!cancelled) {
+          await applySession(demoRes);
+        }
+      } catch (err) {
+        if (!cancelled) notify(err.message, 'error');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    bootstrap();
+    return () => {
+      cancelled = true;
+    };
+  }, [applySession, loadServices, notify, refreshRoleData]);
+
+  // Real-Time Socket.io Sync (with automatic Live Cloud Polling fallback on Netlify Serverless)
+  useEffect(() => {
+    if (!user?._id) return;
+    const token = getStoredToken();
+    let pollTimer = null;
+    let stopped = false;
+
+    const startCloudPolling = () => {
+      if (pollTimer || stopped) return;
+      setSocketConnected(true);
+      pollTimer = setInterval(async () => {
+        if (stopped || document.hidden) return;
+        const cur = userRef.current;
+        if (!cur) return;
+        try {
+          await refreshRoleData(cur);
+          if (cur.role === 'technician' && !cur.isVerified) {
+            const meRes = await apiRequest('/api/auth/me');
+            if (meRes.user && meRes.user.isVerified && !cur.isVerified) {
+              setUser(meRes.user);
+              userRef.current = meRes.user;
+              notify('Your KYC has been approved by the Manager! Live job alerts unlocked.');
+            }
+          }
+        } catch {
+          // ignore transient poll failures
+        }
+      }, 2500);
+    };
+
+    const socket = io({
+      auth: { token },
+      transports: ['websocket', 'polling'],
+      reconnectionAttempts: 2,
+      timeout: 4000,
+    });
+    socketRef.current = socket;
+
+    socket.on('connect', () => setSocketConnected(true));
+    socket.on('disconnect', () => setSocketConnected(false));
+    socket.on('connect_error', () => {
+      socket.disconnect();
+      startCloudPolling();
+    });
+
+    socket.on('booking_updated', (updatedBooking) => {
+      const cur = userRef.current;
+      if (!cur) return;
+      if (cur.role === 'homeowner') {
+        setBookings((prev) => {
+          const exists = prev.some((b) => b._id === updatedBooking._id);
+          if (exists) return prev.map((b) => (b._id === updatedBooking._id ? updatedBooking : b));
+          return [updatedBooking, ...prev];
+        });
+      } else if (cur.role === 'technician') {
+        setAssignedBookings((prev) => {
+          const exists = prev.some((b) => b._id === updatedBooking._id);
+          if (exists) return prev.map((b) => (b._id === updatedBooking._id ? updatedBooking : b));
+          return [updatedBooking, ...prev];
+        });
+      } else if (cur.role === 'admin') {
+        refreshRoleData(cur);
+      }
+    });
+
+    socket.on('new_job_alert', (job) => {
+      if (userRef.current?.role === 'technician') {
+        setAvailableJobs((prev) => {
+          if (prev.some((j) => j._id === job._id)) return prev;
+          return [job, ...prev];
+        });
+        notify(`New ${job.serviceId?.title || 'repair'} alert near ${job.serviceLocation?.address}!`);
+      }
+    });
+
+    socket.on('job_claimed', ({ bookingId }) => {
+      if (userRef.current?.role === 'technician') {
+        setAvailableJobs((prev) => prev.filter((j) => j._id !== bookingId));
+      }
+    });
+
+    socket.on('location_update', ({ bookingId, coordinates }) => {
+      if (userRef.current?.role === 'homeowner') {
+        setBookings((prev) =>
+          prev.map((b) => {
+            if (b._id !== bookingId || !b.technicianId) return b;
+            return {
+              ...b,
+              technicianId: {
+                ...b.technicianId,
+                location: { type: 'Point', coordinates },
+              },
+            };
+          })
+        );
+      }
+    });
+
+    socket.on('addon_requested', ({ pendingAddOn }) => {
+      if (userRef.current?.role === 'homeowner' && pendingAddOn) {
+        notify(`Worker requested spare part: ${pendingAddOn.name} (₹${pendingAddOn.price})`, 'warning');
+      }
+    });
+
+    socket.on('dispute_raised', () => {
+      if (userRef.current?.role === 'admin') {
+        notify('New Secret Code / Scope Dispute escalated for photo audit!', 'warning');
+        refreshRoleData(userRef.current);
+      }
+    });
+
+    socket.on('admin_kyc_update', () => {
+      if (userRef.current?.role === 'admin') {
+        refreshRoleData(userRef.current);
+      }
+    });
+
+    socket.on('user_updated', (updatedUser) => {
+      if (userRef.current?._id === updatedUser._id) {
+        setUser(updatedUser);
+        userRef.current = updatedUser;
+        refreshRoleData(updatedUser);
+        if (updatedUser.isVerified) {
+          notify('Your KYC has been approved by the Manager! Live job alerts unlocked.');
+        }
+      }
+    });
+
+    socket.on('demo_reset', async () => {
+      try {
+        const curEmail = userRef.current?.email || 'homeowner@fixflow.in';
+        const fallbackEmail = [
+          'homeowner@fixflow.in',
+          'homeowner2@fixflow.in',
+          'plumber@fixflow.in',
+          'electrician@fixflow.in',
+          'appliance@fixflow.in',
+          'carpenter@fixflow.in',
+          'admin@fixflow.in',
+        ].includes(curEmail)
+          ? curEmail
+          : 'homeowner@fixflow.in';
+        const res = await apiRequest('/api/demo/quick-login', {
+          method: 'POST',
+          body: { email: fallbackEmail },
+        });
+        await applySession(res);
+      } catch {
+        // ignore
+      }
+    });
+
+    return () => {
+      stopped = true;
+      if (pollTimer) clearInterval(pollTimer);
+      socket.disconnect();
+      setSocketConnected(false);
+    };
+  }, [user?._id, applySession, notify, refreshRoleData]);
+
+  async function handleQuickSwitch(email, { stayOnPage = false } = {}) {
+    setSwitchingEmail(email);
+    try {
+      const res = await apiRequest('/api/demo/quick-login', {
+        method: 'POST',
+        body: { email },
+      });
+      await applySession(res, { routeForRole: !stayOnPage });
+      if (!stayOnPage && res.user.role === 'homeowner') {
+        navigate('/book');
+      }
+      notify(`Switched view to ${res.user.name} (${res.user.role})`);
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setSwitchingEmail('');
+    }
+  }
+
+  async function handleResetDemo() {
+    setResetting(true);
+    try {
+      await apiRequest('/api/demo/reset', { method: 'POST' });
+      const res = await apiRequest('/api/demo/quick-login', {
+        method: 'POST',
+        body: { email: user?.email || 'homeowner@fixflow.in' },
+      }).catch(() =>
+        apiRequest('/api/demo/quick-login', {
+          method: 'POST',
+          body: { email: 'homeowner@fixflow.in' },
+        })
+      );
+      await loadServices();
+      await applySession(res);
+      notify('Jaipur demo data cleanly reset!');
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setResetting(false);
+    }
+  }
+
+  const activeBookingsCount =
+    user?.role === 'homeowner'
+      ? bookings.filter((b) =>
+          ['REQUESTED', 'ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING', 'OTP_DISPUTE_HOLD'].includes(
+            b.status
+          )
+        ).length
+      : 0;
+
+  function renderMainContent() {
+    if (loading || !user) {
+      return (
+        <div className="flex min-h-[60vh] items-center justify-center">
+          <div className="rounded-3xl border border-[#E5E2DA] bg-white px-8 py-6 text-center shadow-sm">
+            <div className="mx-auto h-8 w-8 animate-spin rounded-full border-4 border-pine-100 border-t-pine-600" />
+            <p className="mt-3 text-sm font-bold text-ink">Connecting to FixFlow Live Server...</p>
+          </div>
+        </div>
+      );
+    }
+
+    if (currentPath === '/') {
+      return (
+        <LandingPage
+          user={user}
+          services={services}
+          tradeRules={tradeRules}
+          activeBookingsCount={activeBookingsCount}
+          onNavigate={navigate}
+          onSelectServiceToBook={(svc) => setBookingModalService(svc)}
+        />
+      );
+    }
+
+    if (currentPath === '/how-it-works') {
+      return <HowItWorksPage tradeRules={tradeRules} onNavigate={navigate} />;
+    }
+
+    if (currentPath === '/book') {
+      return (
+        <HomeownerPortal
+          user={user}
+          services={services}
+          tradeRules={tradeRules}
+          bookings={bookings}
+          initialTrade={bookInitialTrade}
+          onSelectServiceToBook={(svc) => setBookingModalService(svc)}
+          onSwitchToHomeowner={() => handleQuickSwitch('homeowner@fixflow.in')}
+          onUserUpdated={(u) => setUser(u)}
+          onBookingsRefresh={() => refreshRoleData(user)}
+          notify={notify}
+        />
+      );
+    }
+
+    if (currentPath === '/worker') {
+      if (user.role !== 'technician') {
+        return (
+          <div className="mx-auto max-w-2xl px-4 py-12 text-center">
+            <div className="rounded-3xl border border-[#E5E2DA] bg-white p-8 shadow-sm">
+              <h2 className="text-xl font-extrabold text-ink">Worker Field Portal</h2>
+              <p className="mt-2 text-sm text-slate-600">
+                Switch to a specialist worker account to test Geo-Radar alerts, Doorstep GPS arrival, Before/After photos, and Spare Part requests.
+              </p>
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                <button
+                  onClick={() => handleQuickSwitch('plumber@fixflow.in')}
+                  className="rounded-full bg-pine-600 px-5 py-2.5 text-xs font-extrabold text-white"
+                >
+                  Open as Plumber
+                </button>
+                <button
+                  onClick={() => handleQuickSwitch('electrician@fixflow.in')}
+                  className="rounded-full bg-ink px-5 py-2.5 text-xs font-extrabold text-white"
+                >
+                  Open as Electrician
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+      return (
+        <WorkerDashboard
+          user={user}
+          availableJobs={availableJobs}
+          assignedBookings={assignedBookings}
+          onUserUpdated={(u) => setUser(u)}
+          onBookingsRefresh={() => refreshRoleData(user)}
+          notify={notify}
+        />
+      );
+    }
+
+    if (currentPath === '/admin') {
+      if (user.role !== 'admin') {
+        return (
+          <div className="mx-auto max-w-2xl px-4 py-12 text-center">
+            <div className="rounded-3xl border border-[#E5E2DA] bg-white p-8 shadow-sm">
+              <h2 className="text-xl font-extrabold text-ink">Manager Control Center</h2>
+              <p className="mt-2 text-sm text-slate-600">
+                Switch to the Admin Evaluator account to approve Worker KYC and audit Secret Code disputes.
+              </p>
+              <button
+                onClick={() => handleQuickSwitch('admin@fixflow.in')}
+                className="mt-5 rounded-full bg-ink px-6 py-2.5 text-xs font-extrabold text-white"
+              >
+                Switch to Admin Evaluator
+              </button>
+            </div>
+          </div>
+        );
+      }
+      return (
+        <AdminDashboard
+          overview={adminOverview}
+          onRefreshOverview={() => refreshRoleData(user)}
+          notify={notify}
+        />
+      );
+    }
+
+    return null;
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col bg-[#F7F6F2] text-ink">
+      <TeacherDemoBar
+        currentUser={user}
+        onQuickSwitch={handleQuickSwitch}
+        onOpenBlueprint={() => setBlueprintOpen(true)}
+        onOpenAuth={() => setAuthOpen(true)}
+        onResetDemo={handleResetDemo}
+        switchingEmail={switchingEmail}
+        resetting={resetting}
+        socketConnected={socketConnected}
+      />
+
+      <SiteNavbar
+        currentPath={currentPath}
+        user={user}
+        activeBookingsCount={activeBookingsCount}
+        onNavigate={navigate}
+      />
+
+      {/* Toast Notifications */}
+      <div className="pointer-events-none fixed bottom-4 right-4 z-[90] flex max-w-sm flex-col gap-2">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`pointer-events-auto flex items-start gap-2 rounded-2xl border px-4 py-3 text-xs font-semibold shadow-lg ${
+              t.type === 'error'
+                ? 'border-rose-300 bg-rose-50 text-rose-900'
+                : t.type === 'warning'
+                ? 'border-amber-300 bg-amber-50 text-amber-950'
+                : 'border-emerald-300 bg-white text-ink'
+            }`}
+          >
+            {t.type === 'error' ? (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            ) : t.type === 'warning' ? (
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            ) : (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-pine-600" />
+            )}
+            <span>{t.message}</span>
+          </div>
+        ))}
+      </div>
+
+      <main className="flex-1">{renderMainContent()}</main>
+
+      <footer className="border-t border-[#E5E2DA] bg-white py-6 text-center text-xs text-slate-500">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4">
+          <p className="font-bold text-ink">
+            FixFlow — Transparent, Preventive Home Maintenance at the Speed of On-Demand Service
+          </p>
+          <p>
+            Created by <span className="font-bold text-pine-700">Abhisek Kar</span>,{' '}
+            <span className="font-bold text-pine-700">Arni Dubey</span> &{' '}
+            <span className="font-bold text-pine-700">Divyanshu Banga</span>
+          </p>
+        </div>
+      </footer>
+
+      <BookingScopeModal
+        service={bookingModalService}
+        user={user}
+        onClose={() => setBookingModalService(null)}
+        onBooked={async () => {
+          await refreshRoleData(user);
+          navigate('/book');
+        }}
+        onRequireHomeowner={async () => {
+          await handleQuickSwitch('homeowner@fixflow.in', { stayOnPage: true });
+        }}
+        notify={notify}
+      />
+
+      <BlueprintModal open={blueprintOpen} onClose={() => setBlueprintOpen(false)} />
+      <AuthModal
+        open={authOpen}
+        onClose={() => setAuthOpen(false)}
+        onAuthSuccess={async (res) => {
+          await applySession(res, { routeForRole: true });
+          notify(`Signed in as ${res.user.name} (${res.user.role})`);
+        }}
+      />
+    </div>
+  );
+}
