@@ -19,6 +19,7 @@ import {
 import { apiRequest, TRADE_META, STATUS_META } from '../api/client';
 import LiveMap from './LiveMap';
 import JobChat from './JobChat';
+import LocationSelectorBar from './LocationSelectorBar';
 
 function TradeIcon({ tradeRole, className = 'h-5 w-5' }) {
   if (tradeRole === 'PLUMBING') return <Wrench className={className} />;
@@ -162,6 +163,16 @@ export default function HomeownerPortal({
             Switch to Homeowner (Pro)
           </button>
         </div>
+      )}
+
+      {/* Live Service Location Selector */}
+      {isHomeowner && (
+        <LocationSelectorBar
+          user={user}
+          onUserUpdated={onUserUpdated}
+          notify={notify}
+          title="Your Live Customer Location (Used to Match Nearby Workers Within 15 km)"
+        />
       )}
 
       {/* Booking Page Header + Monthly Home Care Plan Switch */}
@@ -344,7 +355,9 @@ export default function HomeownerPortal({
                         </div>
                       ) : (
                         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-900">
-                          Broadcasting Geo-Radar alert to verified {TRADE_META[booking.tradeRole]?.label}s near your home...
+                          {booking.preferredTechnicianId
+                            ? `Sent directly to your chosen nearby worker: ${booking.preferredTechnicianId.name} (waiting for acceptance)...`
+                            : `Broadcasting Geo-Radar alert to verified ${TRADE_META[booking.tradeRole]?.label}s near your home...`}
                         </div>
                       )}
 

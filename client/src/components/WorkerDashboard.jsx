@@ -21,6 +21,7 @@ import {
 } from '../api/client';
 import LiveMap from './LiveMap';
 import JobChat from './JobChat';
+import LocationSelectorBar from './LocationSelectorBar';
 
 export default function WorkerDashboard({
   user,
@@ -295,6 +296,15 @@ export default function WorkerDashboard({
         </div>
       </section>
 
+      {/* Live Worker GPS / Area Selector */}
+      <LocationSelectorBar
+        user={user}
+        onUserUpdated={onUserUpdated}
+        onLocationSaved={onBookingsRefresh}
+        notify={notify}
+        title="Your Live Worker GPS Location (Determines Nearby Jobs Within 15 km)"
+      />
+
       {/* KYC Gate Warning */}
       {!user.isVerified && (
         <div className="rounded-3xl border-2 border-amber-300 bg-amber-50 p-5">
@@ -342,7 +352,7 @@ export default function WorkerDashboard({
                 <div>
                   <div className="flex items-center justify-between">
                     <span className="rounded-full bg-pine-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
-                      NEW JOB ALERT
+                      {job.preferredTechnicianId ? 'DIRECTLY BOOKED FOR YOU' : 'NEW JOB ALERT'}
                     </span>
                     <span className="text-xs font-bold text-pine-700">
                       {job.distanceMeters !== undefined

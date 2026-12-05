@@ -9,6 +9,7 @@ import HowItWorksPage from './components/HowItWorksPage';
 import BookingScopeModal from './components/BookingScopeModal';
 import BlueprintModal from './components/BlueprintModal';
 import AuthModal from './components/AuthModal';
+import RoleWelcomeModal from './components/RoleWelcomeModal';
 import HomeownerPortal from './components/HomeownerPortal';
 import WorkerDashboard from './components/WorkerDashboard';
 import AdminDashboard from './components/AdminDashboard';
@@ -36,6 +37,9 @@ export default function App() {
   const [resetting, setResetting] = useState(false);
   const [blueprintOpen, setBlueprintOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
+  const [authDefaultMode, setAuthDefaultMode] = useState('login');
+  const [authDefaultRole, setAuthDefaultRole] = useState('homeowner');
+  const [roleGateOpen, setRoleGateOpen] = useState(() => !sessionStorage.getItem('fixflow_role_chosen'));
   const [socketConnected, setSocketConnected] = useState(false);
   const [toasts, setToasts] = useState([]);
 
@@ -480,9 +484,18 @@ export default function App() {
     <div className="flex min-h-screen flex-col bg-[#F7F6F2] text-ink">
       <TeacherDemoBar
         currentUser={user}
-        onQuickSwitch={handleQuickSwitch}
+        onQuickSwitch={(email) => {
+          sessionStorage.setItem('fixflow_role_chosen', '1');
+          setRoleGateOpen(false);
+          handleQuickSwitch(email);
+        }}
         onOpenBlueprint={() => setBlueprintOpen(true)}
-        onOpenAuth={() => setAuthOpen(true)}
+        onOpenAuth={() => {
+          setAuthDefaultMode('login');
+          setAuthDefaultRole('homeowner');
+          setAuthOpen(true);
+        }}
+        onOpenRoleGate={() => setRoleGateOpen(true)}
         onResetDemo={handleResetDemo}
         switchingEmail={switchingEmail}
         resetting={resetting}
@@ -550,11 +563,74 @@ export default function App() {
         notify={notify}
       />
 
+      <RoleWelcomeModal
+        open={!loading && roleGateOpen}
+        onSelectCustomer={async (loc) => {
+          sessionStorage.setItem('fixflow_role_chosen', '1');
+          const res = await apiRequest('/api/demo/quick-login', {
+            method: 'POST',
+            body: { email: 'homeowner@fixflow.in' },
+          });
+          setStoredToken(res.token);
+          let finalUser = res.user;
+          if (loc) {
+            const locRes = await apiRequest('/api/auth/location', {
+              method: 'PATCH',
+              body: loc,
+            });
+            finalUser = locRes.user;
+          }
+          await applySession({ token: res.token, user: finalUser }, { routeForRole: true });
+          navigate('/book');
+          setRoleGateOpen(false);
+          notify(`Entered as Customer (${finalUser.addressLabel})`);
+        }}
+        onSelectWorker={async (workerEmail, loc) => {
+          sessionStorage.setItem('fixflow_role_chosen', '1');
+          const res = await apiRequest('/api/demo/quick-login', {
+            method: 'POST',
+            body: { email: workerEmail },
+          });
+          setStoredToken(res.token);
+          let finalUser = res.user;
+          if (loc) {
+            const locRes = await apiRequest('/api/auth/location', {
+              method: 'PATCH',
+              body: loc,
+            });
+            finalUser = locRes.user;
+          }
+          await applySession({ token: res.token, user: finalUser }, { routeForRole: true });
+          navigate('/worker');
+          setRoleGateOpen(false);
+          notify(`Entered as ${finalUser.name} (${finalUser.addressLabel})`);
+        }}
+        onSelectManager={async () => {
+          sessionStorage.setItem('fixflow_role_chosen', '1');
+          setRoleGateOpen(false);
+          await handleQuickSwitch('admin@fixflow.in');
+        }}
+        onOpenAuth={(preferredRole) => {
+          sessionStorage.setItem('fixflow_role_chosen', '1');
+          setAuthDefaultMode('register');
+          setAuthDefaultRole(preferredRole || 'homeowner');
+          setAuthOpen(true);
+        }}
+        onClose={() => {
+          sessionStorage.setItem('fixflow_role_chosen', '1');
+          setRoleGateOpen(false);
+        }}
+      />
+
       <BlueprintModal open={blueprintOpen} onClose={() => setBlueprintOpen(false)} />
       <AuthModal
         open={authOpen}
+        defaultMode={authDefaultMode}
+        defaultRole={authDefaultRole}
         onClose={() => setAuthOpen(false)}
         onAuthSuccess={async (res) => {
+          sessionStorage.setItem('fixflow_role_chosen', '1');
+          setRoleGateOpen(false);
           await applySession(res, { routeForRole: true });
           notify(`Signed in as ${res.user.name} (${res.user.role})`);
         }}

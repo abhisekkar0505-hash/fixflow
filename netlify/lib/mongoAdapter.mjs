@@ -231,6 +231,7 @@ export async function formatMongoBooking(bookingId, viewerUser) {
       'technicianId',
       'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location'
     )
+    .populate('preferredTechnicianId', 'name tradeRole ratingAverage completedJobsCount addressLabel')
     .populate('serviceId');
 
   if (!doc) return null;

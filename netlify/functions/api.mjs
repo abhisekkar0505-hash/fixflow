@@ -588,6 +588,9 @@ function populateBooking(booking, db, viewerUser) {
   const technician = booking.technicianId
     ? db.users.find((u) => u._id === booking.technicianId)
     : null;
+  const preferredTech = booking.preferredTechnicianId
+    ? db.users.find((u) => u._id === booking.preferredTechnicianId)
+    : null;
   const service = db.services.find((s) => s._id === booking.serviceId) || null;
 
   const out = {
@@ -615,6 +618,16 @@ function populateBooking(booking, db, viewerUser) {
           isOnline: technician.isOnline,
           isVerified: technician.isVerified,
           location: technician.location,
+        }
+      : null,
+    preferredTechnicianId: preferredTech
+      ? {
+          _id: preferredTech._id,
+          name: preferredTech.name,
+          tradeRole: preferredTech.tradeRole,
+          ratingAverage: preferredTech.ratingAverage,
+          completedJobsCount: preferredTech.completedJobsCount,
+          addressLabel: preferredTech.addressLabel,
         }
       : null,
     serviceId: service,
@@ -848,7 +861,7 @@ export default async (req) => {
 
     // Auth: Location
     if (method === 'PATCH' && pathname === '/api/auth/location') {
-      const { lat, lng } = await req.json();
+      const { lat, lng, addressLabel } = await req.json();
       const parsedLat = Number(lat);
       const parsedLng = Number(lng);
       if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
@@ -858,10 +871,55 @@ export default async (req) => {
         const user = getAuthUser(req, db);
         if (!user) return { abort: true, status: 401, message: 'Authentication required' };
         user.location = { type: 'Point', coordinates: [parsedLng, parsedLat] };
+        if (typeof addressLabel === 'string' && addressLabel.trim()) {
+          user.addressLabel = addressLabel.trim();
+        }
         return { user };
       });
       if (res.abort) return json({ message: res.message }, res.status);
       return json({ user: sanitizeUser(res.user) });
+    }
+
+    // Bookings: Check Nearby Workers (<= 15km)
+    if (method === 'GET' && pathname === '/api/bookings/check-nearby') {
+      const { db } = await getDb();
+      const user = getAuthUser(req, db);
+      if (!user) return json({ message: 'Authentication required' }, 401);
+      const tradeRole = url.searchParams.get('tradeRole');
+      const lat = Number(url.searchParams.get('lat'));
+      const lng = Number(url.searchParams.get('lng'));
+      if (!tradeRole || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return json({ message: 'tradeRole, lat, and lng are required.' }, 400);
+      }
+
+      const withDist = db.users
+        .filter(
+          (u) =>
+            u.role === 'technician' &&
+            u.tradeRole === tradeRole &&
+            u.isVerified &&
+            u.isOnline
+        )
+        .map((t) => ({
+          _id: t._id,
+          name: t.name,
+          phone: t.phone,
+          tradeRole: t.tradeRole,
+          ratingAverage: t.ratingAverage,
+          completedJobsCount: t.completedJobsCount,
+          addressLabel: t.addressLabel,
+          location: t.location,
+          distanceMeters: haversineDistanceMeters(t.location.coordinates, [lng, lat]),
+        }))
+        .sort((a, b) => a.distanceMeters - b.distanceMeters);
+
+      const nearbyWorkers = withDist.filter((t) => t.distanceMeters <= 15000);
+      return json({
+        nearbyWorkers,
+        withinRangeCount: nearbyWorkers.length,
+        nearestDistanceMeters: withDist[0]?.distanceMeters ?? null,
+        maxDistanceMeters: 15000,
+      });
     }
 
     // Bookings: GET
@@ -889,7 +947,12 @@ export default async (req) => {
         let availableJobs = [];
         if (user.isVerified && user.isOnline && user.tradeRole !== 'NONE') {
           availableJobs = sorted
-            .filter((b) => b.status === 'REQUESTED' && b.tradeRole === user.tradeRole)
+            .filter(
+              (b) =>
+                b.status === 'REQUESTED' &&
+                b.tradeRole === user.tradeRole &&
+                (!b.preferredTechnicianId || b.preferredTechnicianId === user._id)
+            )
             .map((b) => {
               const dist = haversineDistanceMeters(
                 user.location.coordinates,
@@ -906,10 +969,10 @@ export default async (req) => {
       return json({ bookings });
     }
 
-    // Bookings: CREATE
+    // Bookings: CREATE (with 15km proximity enforcement + optional preferred worker)
     if (method === 'POST' && pathname === '/api/bookings') {
       const body = await req.json();
-      const { serviceId, address, lat, lng, scopeAccepted } = body;
+      const { serviceId, address, lat, lng, scopeAccepted, preferredTechnicianId } = body;
       if (!scopeAccepted) {
         return json(
           {
@@ -937,6 +1000,41 @@ export default async (req) => {
           Number.isFinite(Number(lat)) ? Number(lat) : user.location.coordinates[1],
         ];
         const cleanAddress = (address || user.addressLabel || 'Jaipur, Rajasthan').trim();
+
+        const allTradeTechs = db.users.filter(
+          (u) => u.role === 'technician' && u.tradeRole === service.tradeRole && u.isVerified && u.isOnline
+        );
+        const nearbyTechs = allTradeTechs.filter(
+          (t) => haversineDistanceMeters(t.location.coordinates, coords) <= 15000
+        );
+
+        if (nearbyTechs.length === 0) {
+          const nearestMeters = allTradeTechs
+            .map((t) => haversineDistanceMeters(t.location.coordinates, coords))
+            .sort((a, b) => a - b)[0];
+          const distText = Number.isFinite(nearestMeters)
+            ? `Nearest verified worker is ${(nearestMeters / 1000).toFixed(1)} km away (limit: 15 km).`
+            : 'No verified online workers are currently available in this trade (check Manager KYC or worker Online status).';
+          return {
+            abort: true,
+            status: 400,
+            message: `Cannot book: No verified ${service.tradeRole} worker is nearby your location. ${distText}`,
+          };
+        }
+
+        let chosenTech = null;
+        if (preferredTechnicianId) {
+          chosenTech = nearbyTechs.find((t) => t._id === String(preferredTechnicianId));
+          if (!chosenTech) {
+            return {
+              abort: true,
+              status: 400,
+              message:
+                'The selected worker is either offline, unverified, or more than 15 km away from your location.',
+            };
+          }
+        }
+
         const basePrice = service.fixedPrice;
         const discountAmount =
           user.subscriptionPlan === 'preventive_pro' ? Math.round(basePrice * 0.15) : 0;
@@ -947,6 +1045,7 @@ export default async (req) => {
           _id: newId(),
           homeownerId: user._id,
           technicianId: null,
+          preferredTechnicianId: chosenTech ? chosenTech._id : null,
           serviceId: service._id,
           tradeRole: service.tradeRole,
           serviceLocation: { type: 'Point', coordinates: coords, address: cleanAddress },
@@ -970,20 +1069,19 @@ export default async (req) => {
           ratingComment: '',
           ratingQuarantined: false,
           messages: [],
-          timeline: [{ label: `Booking placed (₹${totalAmount} held in escrow)`, at: now }],
+          timeline: [
+            {
+              label: chosenTech
+                ? `Booked specifically for ${chosenTech.name} (₹${totalAmount} held in escrow)`
+                : `Booking placed for nearby workers (₹${totalAmount} held in escrow)`,
+              at: now,
+            },
+          ],
           createdAt: now,
         };
         db.bookings.push(booking);
 
-        const matchedTechniciansCount = db.users.filter(
-          (u) =>
-            u.role === 'technician' &&
-            u.tradeRole === service.tradeRole &&
-            u.isVerified &&
-            u.isOnline &&
-            haversineDistanceMeters(u.location.coordinates, coords) <= 15000
-        ).length;
-
+        const matchedTechniciansCount = chosenTech ? 1 : nearbyTechs.length;
         return { booking: populateBooking(booking, db, user), matchedTechniciansCount };
       });
 
@@ -1023,6 +1121,24 @@ export default async (req) => {
               abort: true,
               status: 409,
               message: 'Too late! This job was already claimed by another verified worker or cancelled.',
+            };
+          }
+          if (booking.preferredTechnicianId && booking.preferredTechnicianId !== user._id) {
+            return {
+              abort: true,
+              status: 403,
+              message: 'Customer specifically booked another nearby worker for this job.',
+            };
+          }
+          const dist = haversineDistanceMeters(
+            user.location.coordinates,
+            booking.serviceLocation.coordinates
+          );
+          if (dist > 15000) {
+            return {
+              abort: true,
+              status: 400,
+              message: `Proximity check failed: This customer is ${(dist / 1000).toFixed(1)} km away (must be within 15 km).`,
             };
           }
           booking.status = 'ASSIGNED';

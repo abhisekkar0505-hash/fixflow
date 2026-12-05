@@ -10,6 +10,54 @@ const { formatBookingForViewer, emitBookingUpdate } = require('../utils/bookingP
 
 const router = express.Router();
 
+const MAX_DISPATCH_METERS = 15000;
+
+// GET /api/bookings/check-nearby?tradeRole=PLUMBING&lat=...&lng=...
+router.get('/check-nearby', authenticate, async (req, res) => {
+  try {
+    const tradeRole = req.query.tradeRole;
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    if (!tradeRole || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({ message: 'tradeRole, lat, and lng are required.' });
+    }
+
+    const allTechs = await User.find({
+      role: 'technician',
+      tradeRole,
+      isVerified: true,
+      isOnline: true,
+    }).select('name phone tradeRole ratingAverage completedJobsCount addressLabel location isVerified isOnline');
+
+    const withDist = allTechs
+      .map((t) => ({
+        _id: t._id,
+        name: t.name,
+        phone: t.phone,
+        tradeRole: t.tradeRole,
+        ratingAverage: t.ratingAverage,
+        completedJobsCount: t.completedJobsCount,
+        addressLabel: t.addressLabel,
+        location: t.location,
+        distanceMeters: haversineDistanceMeters(t.location.coordinates, [lng, lat]),
+      }))
+      .sort((a, b) => a.distanceMeters - b.distanceMeters);
+
+    const nearbyWorkers = withDist.filter((t) => t.distanceMeters <= MAX_DISPATCH_METERS);
+    const nearestDistanceMeters = withDist[0]?.distanceMeters ?? null;
+
+    return res.json({
+      nearbyWorkers,
+      withinRangeCount: nearbyWorkers.length,
+      nearestDistanceMeters,
+      maxDistanceMeters: MAX_DISPATCH_METERS,
+    });
+  } catch (err) {
+    console.error('[Check Nearby Error]', err);
+    return res.status(500).json({ message: 'Failed to check nearby workers' });
+  }
+});
+
 // GET /api/bookings
 router.get('/', authenticate, async (req, res) => {
   try {
@@ -18,6 +66,7 @@ router.get('/', authenticate, async (req, res) => {
         .select('+otpPlainForOwner')
         .populate('homeownerId', 'name email phone subscriptionPlan addressLabel location')
         .populate('technicianId', 'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location')
+        .populate('preferredTechnicianId', 'name tradeRole ratingAverage completedJobsCount addressLabel')
         .populate('serviceId')
         .sort({ createdAt: -1 });
 
@@ -41,17 +90,19 @@ router.get('/', authenticate, async (req, res) => {
         const nearbyDocs = await Booking.find({
           status: 'REQUESTED',
           tradeRole: req.user.tradeRole,
+          $or: [{ preferredTechnicianId: null }, { preferredTechnicianId: req.user._id }],
           serviceLocation: {
             $near: {
               $geometry: {
                 type: 'Point',
                 coordinates: req.user.location.coordinates,
               },
-              $maxDistance: 15000, // 15km Jaipur city radar
+              $maxDistance: MAX_DISPATCH_METERS,
             },
           },
         })
           .populate('homeownerId', 'name phone addressLabel location')
+          .populate('preferredTechnicianId', 'name tradeRole')
           .populate('serviceId');
 
         availableJobs = nearbyDocs.map((d) => {
@@ -96,10 +147,10 @@ router.get('/', authenticate, async (req, res) => {
   }
 });
 
-// POST /api/bookings — Geo-Radar Matching + Escrow Hold + Scope Lock
+// POST /api/bookings — Geo-Radar Matching + Proximity Check + Optional Specific Worker Booking
 router.post('/', authenticate, requireRole('homeowner'), async (req, res) => {
   try {
-    const { serviceId, address, lat, lng, scopeAccepted } = req.body;
+    const { serviceId, address, lat, lng, scopeAccepted, preferredTechnicianId } = req.body;
 
     if (!scopeAccepted) {
       return res.status(400).json({
@@ -118,6 +169,40 @@ router.post('/', authenticate, requireRole('homeowner'), async (req, res) => {
     ];
     const cleanAddress = (address || req.user.addressLabel || 'Jaipur, Rajasthan').trim();
 
+    // Enforce proximity check before booking so distant mismatches never happen
+    const allTradeTechs = await User.find({
+      role: 'technician',
+      tradeRole: service.tradeRole,
+      isVerified: true,
+      isOnline: true,
+    }).select('_id name location');
+
+    const nearbyTechs = allTradeTechs.filter(
+      (t) => haversineDistanceMeters(t.location.coordinates, coords) <= MAX_DISPATCH_METERS
+    );
+
+    if (nearbyTechs.length === 0) {
+      const nearestMeters = allTradeTechs
+        .map((t) => haversineDistanceMeters(t.location.coordinates, coords))
+        .sort((a, b) => a - b)[0];
+      const distText = Number.isFinite(nearestMeters)
+        ? `Nearest verified worker is ${(nearestMeters / 1000).toFixed(1)} km away (limit: 15 km).`
+        : 'No verified online workers are currently available in this trade (check Manager KYC or worker Online status).';
+      return res.status(400).json({
+        message: `Cannot book: No verified ${service.tradeRole} worker is nearby your location. ${distText}`,
+      });
+    }
+
+    let chosenTech = null;
+    if (preferredTechnicianId) {
+      chosenTech = nearbyTechs.find((t) => t._id.toString() === String(preferredTechnicianId));
+      if (!chosenTech) {
+        return res.status(400).json({
+          message: 'The selected worker is either offline, unverified, or more than 15 km away from your location.',
+        });
+      }
+    }
+
     const basePrice = service.fixedPrice;
     const isPro = req.user.subscriptionPlan === 'preventive_pro';
     const discountAmount = isPro ? Math.round(basePrice * 0.15) : 0;
@@ -128,6 +213,7 @@ router.post('/', authenticate, requireRole('homeowner'), async (req, res) => {
 
     const booking = await Booking.create({
       homeownerId: req.user._id,
+      preferredTechnicianId: chosenTech ? chosenTech._id : null,
       serviceId: service._id,
       tradeRole: service.tradeRole,
       serviceLocation: {
@@ -145,30 +231,23 @@ router.post('/', authenticate, requireRole('homeowner'), async (req, res) => {
       paymentStatus: 'HELD_IN_ESCROW',
       otpHash,
       otpPlainForOwner: otpPlain,
-      timeline: [{ label: `Booking placed (₹${totalAmount} held in escrow)` }],
-    });
-
-    // Geo-Radar: find nearby verified & online technicians in this exact trade within 15km
-    const nearbyTechs = await User.find({
-      role: 'technician',
-      tradeRole: service.tradeRole,
-      isVerified: true,
-      isOnline: true,
-      location: {
-        $near: {
-          $geometry: { type: 'Point', coordinates: coords },
-          $maxDistance: 15000,
+      timeline: [
+        {
+          label: chosenTech
+            ? `Booked specifically for ${chosenTech.name} (₹${totalAmount} held in escrow)`
+            : `Booking placed for nearby workers (₹${totalAmount} held in escrow)`,
         },
-      },
-    }).select('_id name location');
+      ],
+    });
 
     const io = req.app.get('io');
     const formattedForOwner = await formatBookingForViewer(booking._id, req.user);
     const alertPayload = { ...formattedForOwner };
     delete alertPayload.otpPlainForOwner;
 
+    const targetTechs = chosenTech ? [chosenTech] : nearbyTechs;
     if (io) {
-      for (const tech of nearbyTechs) {
+      for (const tech of targetTechs) {
         const dist = haversineDistanceMeters(tech.location.coordinates, coords);
         io.to(`user_${tech._id.toString()}`).emit('new_job_alert', {
           ...alertPayload,
@@ -180,7 +259,7 @@ router.post('/', authenticate, requireRole('homeowner'), async (req, res) => {
 
     return res.status(201).json({
       booking: formattedForOwner,
-      matchedTechniciansCount: nearbyTechs.length,
+      matchedTechniciansCount: targetTechs.length,
     });
   } catch (err) {
     console.error('[Create Booking Error]', err);
@@ -188,7 +267,7 @@ router.post('/', authenticate, requireRole('homeowner'), async (req, res) => {
   }
 });
 
-// PATCH /api/bookings/:id/accept — Atomic First-Click Job Lock (prevents double booking)
+// PATCH /api/bookings/:id/accept — Atomic First-Click Job Lock + 15km Proximity Check
 router.patch('/:id/accept', authenticate, requireRole('technician'), async (req, res) => {
   try {
     if (!req.user.isVerified) {
@@ -200,11 +279,28 @@ router.patch('/:id/accept', authenticate, requireRole('technician'), async (req,
       return res.status(400).json({ message: 'Switch to Online mode before accepting jobs.' });
     }
 
+    const preCheck = await Booking.findById(req.params.id);
+    if (preCheck && preCheck.status === 'REQUESTED') {
+      if (preCheck.preferredTechnicianId && String(preCheck.preferredTechnicianId) !== req.user._id.toString()) {
+        return res.status(403).json({ message: 'Customer specifically booked another nearby worker for this job.' });
+      }
+      const dist = haversineDistanceMeters(
+        req.user.location.coordinates,
+        preCheck.serviceLocation.coordinates
+      );
+      if (dist > MAX_DISPATCH_METERS) {
+        return res.status(400).json({
+          message: `Proximity check failed: This customer is ${(dist / 1000).toFixed(1)} km away (must be within 15 km).`,
+        });
+      }
+    }
+
     const updated = await Booking.findOneAndUpdate(
       {
         _id: req.params.id,
         status: 'REQUESTED',
         tradeRole: req.user.tradeRole,
+        $or: [{ preferredTechnicianId: null }, { preferredTechnicianId: req.user._id }],
       },
       {
         $set: { status: 'ASSIGNED', technicianId: req.user._id },

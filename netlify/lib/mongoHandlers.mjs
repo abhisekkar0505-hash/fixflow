@@ -171,15 +171,57 @@ export async function handleMongoRoute({
   if (method === 'PATCH' && pathname === '/api/auth/location') {
     const user = await getAuthUser(req, jwtSecret);
     if (!user) return json({ message: 'Authentication required' }, 401);
-    const { lat, lng } = await req.json();
+    const { lat, lng, addressLabel } = await req.json();
     const parsedLat = Number(lat);
     const parsedLng = Number(lng);
     if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
       return json({ message: 'Valid lat and lng numbers are required.' }, 400);
     }
     user.location = { type: 'Point', coordinates: [parsedLng, parsedLat] };
+    if (typeof addressLabel === 'string' && addressLabel.trim()) {
+      user.addressLabel = addressLabel.trim();
+    }
     await user.save();
     return json({ user: sanitizeUser(user) });
+  }
+
+  if (method === 'GET' && pathname === '/api/bookings/check-nearby') {
+    const user = await getAuthUser(req, jwtSecret);
+    if (!user) return json({ message: 'Authentication required' }, 401);
+    const tradeRole = url.searchParams.get('tradeRole');
+    const lat = Number(url.searchParams.get('lat'));
+    const lng = Number(url.searchParams.get('lng'));
+    if (!tradeRole || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return json({ message: 'tradeRole, lat, and lng are required.' }, 400);
+    }
+    const allTechs = await User.find({
+      role: 'technician',
+      tradeRole,
+      isVerified: true,
+      isOnline: true,
+    }).select('name phone tradeRole ratingAverage completedJobsCount addressLabel location isVerified isOnline');
+
+    const withDist = allTechs
+      .map((t) => ({
+        _id: t._id,
+        name: t.name,
+        phone: t.phone,
+        tradeRole: t.tradeRole,
+        ratingAverage: t.ratingAverage,
+        completedJobsCount: t.completedJobsCount,
+        addressLabel: t.addressLabel,
+        location: t.location,
+        distanceMeters: haversineDistanceMeters(t.location.coordinates, [lng, lat]),
+      }))
+      .sort((a, b) => a.distanceMeters - b.distanceMeters);
+
+    const nearbyWorkers = withDist.filter((t) => t.distanceMeters <= 15000);
+    return json({
+      nearbyWorkers,
+      withinRangeCount: nearbyWorkers.length,
+      nearestDistanceMeters: withDist[0]?.distanceMeters ?? null,
+      maxDistanceMeters: 15000,
+    });
   }
 
   if (method === 'GET' && pathname === '/api/bookings') {
@@ -194,6 +236,7 @@ export async function handleMongoRoute({
           'technicianId',
           'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location'
         )
+        .populate('preferredTechnicianId', 'name tradeRole ratingAverage completedJobsCount addressLabel')
         .populate('serviceId')
         .sort({ createdAt: -1 });
       const bookings = docs.map((d) => {
@@ -219,6 +262,7 @@ export async function handleMongoRoute({
         const nearbyDocs = await Booking.find({
           status: 'REQUESTED',
           tradeRole: user.tradeRole,
+          $or: [{ preferredTechnicianId: null }, { preferredTechnicianId: user._id }],
           serviceLocation: {
             $near: {
               $geometry: { type: 'Point', coordinates: user.location.coordinates },
@@ -227,6 +271,7 @@ export async function handleMongoRoute({
           },
         })
           .populate('homeownerId', 'name phone addressLabel location')
+          .populate('preferredTechnicianId', 'name tradeRole')
           .populate('serviceId');
 
         availableJobs = nearbyDocs.map((d) => {
@@ -272,7 +317,7 @@ export async function handleMongoRoute({
     if (!user) return json({ message: 'Authentication required' }, 401);
     if (user.role !== 'homeowner') return json({ message: 'Only homeowners can create bookings.' }, 403);
 
-    const { serviceId, address, lat, lng, scopeAccepted } = await req.json();
+    const { serviceId, address, lat, lng, scopeAccepted, preferredTechnicianId } = await req.json();
     if (!scopeAccepted) {
       return json(
         {
@@ -291,6 +336,47 @@ export async function handleMongoRoute({
       Number.isFinite(Number(lat)) ? Number(lat) : user.location.coordinates[1],
     ];
     const cleanAddress = (address || user.addressLabel || 'Jaipur, Rajasthan').trim();
+
+    const allTradeTechs = await User.find({
+      role: 'technician',
+      tradeRole: service.tradeRole,
+      isVerified: true,
+      isOnline: true,
+    }).select('_id name location');
+
+    const nearbyTechs = allTradeTechs.filter(
+      (t) => haversineDistanceMeters(t.location.coordinates, coords) <= 15000
+    );
+
+    if (nearbyTechs.length === 0) {
+      const nearestMeters = allTradeTechs
+        .map((t) => haversineDistanceMeters(t.location.coordinates, coords))
+        .sort((a, b) => a - b)[0];
+      const distText = Number.isFinite(nearestMeters)
+        ? `Nearest verified worker is ${(nearestMeters / 1000).toFixed(1)} km away (limit: 15 km).`
+        : 'No verified online workers are currently available in this trade (check Manager KYC or worker Online status).';
+      return json(
+        {
+          message: `Cannot book: No verified ${service.tradeRole} worker is nearby your location. ${distText}`,
+        },
+        400
+      );
+    }
+
+    let chosenTech = null;
+    if (preferredTechnicianId) {
+      chosenTech = nearbyTechs.find((t) => t._id.toString() === String(preferredTechnicianId));
+      if (!chosenTech) {
+        return json(
+          {
+            message:
+              'The selected worker is either offline, unverified, or more than 15 km away from your location.',
+          },
+          400
+        );
+      }
+    }
+
     const basePrice = service.fixedPrice;
     const discountAmount = user.subscriptionPlan === 'preventive_pro' ? Math.round(basePrice * 0.15) : 0;
     const totalAmount = basePrice - discountAmount;
@@ -299,6 +385,7 @@ export async function handleMongoRoute({
 
     const booking = await Booking.create({
       homeownerId: user._id,
+      preferredTechnicianId: chosenTech ? chosenTech._id : null,
       serviceId: service._id,
       tradeRole: service.tradeRole,
       serviceLocation: { type: 'Point', coordinates: coords, address: cleanAddress },
@@ -312,24 +399,17 @@ export async function handleMongoRoute({
       paymentStatus: 'HELD_IN_ESCROW',
       otpHash,
       otpPlainForOwner: otpPlain,
-      timeline: [{ label: `Booking placed (₹${totalAmount} held in escrow)` }],
+      timeline: [
+        {
+          label: chosenTech
+            ? `Booked specifically for ${chosenTech.name} (₹${totalAmount} held in escrow)`
+            : `Booking placed for nearby workers (₹${totalAmount} held in escrow)`,
+        },
+      ],
     });
 
-    const nearbyTechs = await User.find({
-      role: 'technician',
-      tradeRole: service.tradeRole,
-      isVerified: true,
-      isOnline: true,
-      location: {
-        $near: {
-          $geometry: { type: 'Point', coordinates: coords },
-          $maxDistance: 15000,
-        },
-      },
-    }).select('_id');
-
     const formatted = await formatMongoBooking(booking._id, user);
-    return json({ booking: formatted, matchedTechniciansCount: nearbyTechs.length }, 201);
+    return json({ booking: formatted, matchedTechniciansCount: chosenTech ? 1 : nearbyTechs.length }, 201);
   }
 
   const bookingMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/([^/]+)$/);
@@ -350,8 +430,32 @@ export async function handleMongoRoute({
         return json({ message: 'Switch to Online mode before accepting jobs.' }, 400);
       }
 
+      const preCheck = await Booking.findById(bookingId);
+      if (preCheck && preCheck.status === 'REQUESTED') {
+        if (preCheck.preferredTechnicianId && String(preCheck.preferredTechnicianId) !== user._id.toString()) {
+          return json({ message: 'Customer specifically booked another nearby worker for this job.' }, 403);
+        }
+        const dist = haversineDistanceMeters(
+          user.location.coordinates,
+          preCheck.serviceLocation.coordinates
+        );
+        if (dist > 15000) {
+          return json(
+            {
+              message: `Proximity check failed: This customer is ${(dist / 1000).toFixed(1)} km away (must be within 15 km).`,
+            },
+            400
+          );
+        }
+      }
+
       const updated = await Booking.findOneAndUpdate(
-        { _id: bookingId, status: 'REQUESTED', tradeRole: user.tradeRole },
+        {
+          _id: bookingId,
+          status: 'REQUESTED',
+          tradeRole: user.tradeRole,
+          $or: [{ preferredTechnicianId: null }, { preferredTechnicianId: user._id }],
+        },
         {
           $set: { status: 'ASSIGNED', technicianId: user._id },
           $push: { timeline: { label: `Accepted by ${user.name} (atomic lock)` } },

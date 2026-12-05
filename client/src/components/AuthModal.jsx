@@ -1,21 +1,55 @@
-import React, { useState } from 'react';
-import { X, UserPlus, LogIn, MapPin } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, UserPlus, LogIn, MapPin, LocateFixed } from 'lucide-react';
 import { apiRequest, JAIPUR_NEIGHBORHOODS } from '../api/client';
 
-export default function AuthModal({ open, onClose, onAuthSuccess }) {
-  const [mode, setMode] = useState('login'); // 'login' | 'register'
-  const [role, setRole] = useState('homeowner');
+export default function AuthModal({
+  open,
+  defaultMode = 'login',
+  defaultRole = 'homeowner',
+  onClose,
+  onAuthSuccess,
+}) {
+  const [mode, setMode] = useState(defaultMode); // 'login' | 'register'
+  const [role, setRole] = useState(defaultRole);
   const [tradeRole, setTradeRole] = useState('PLUMBING');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('+91 98290 ');
   const [selectedLocIdx, setSelectedLocIdx] = useState(0);
+  const [liveCoords, setLiveCoords] = useState(null);
+  const [gpsStatus, setGpsStatus] = useState('');
   const [kycDocumentNote, setKycDocumentNote] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (open) {
+      setMode(defaultMode);
+      setRole(defaultRole);
+      setError('');
+    }
+  }, [open, defaultMode, defaultRole]);
+
   if (!open) return null;
+
+  function detectGps() {
+    if (!navigator.geolocation) {
+      setGpsStatus('Geolocation not supported.');
+      return;
+    }
+    setGpsStatus('Detecting GPS...');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(5));
+        const lng = Number(pos.coords.longitude.toFixed(5));
+        setLiveCoords({ lat, lng });
+        setGpsStatus(`Live GPS (${lat}, ${lng})`);
+      },
+      () => setGpsStatus('GPS permission denied — using selected area.'),
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -23,6 +57,9 @@ export default function AuthModal({ open, onClose, onAuthSuccess }) {
     setLoading(true);
     try {
       const loc = JAIPUR_NEIGHBORHOODS[selectedLocIdx] || JAIPUR_NEIGHBORHOODS[0];
+      const lat = liveCoords ? liveCoords.lat : loc.lat;
+      const lng = liveCoords ? liveCoords.lng : loc.lng;
+      const addressLabel = liveCoords ? `Live GPS (${lat}, ${lng})` : loc.label;
       if (mode === 'login') {
         const res = await apiRequest('/api/auth/login', {
           method: 'POST',
@@ -40,9 +77,9 @@ export default function AuthModal({ open, onClose, onAuthSuccess }) {
             phone,
             role,
             tradeRole: role === 'technician' ? tradeRole : 'NONE',
-            addressLabel: loc.label,
-            lat: loc.lat,
-            lng: loc.lng,
+            addressLabel,
+            lat,
+            lng,
             kycDocumentNote,
           },
         });
@@ -191,12 +228,25 @@ export default function AuthModal({ open, onClose, onAuthSuccess }) {
               )}
 
               <div>
-                <label className="mb-1 flex items-center gap-1 text-xs font-bold text-slate-700">
-                  <MapPin className="h-3.5 w-3.5 text-pine-600" /> Jaipur Base Location
-                </label>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="flex items-center gap-1 text-xs font-bold text-slate-700">
+                    <MapPin className="h-3.5 w-3.5 text-pine-600" /> Base Location
+                  </label>
+                  <button
+                    type="button"
+                    onClick={detectGps}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-pine-700 hover:underline"
+                  >
+                    <LocateFixed className="h-3 w-3" /> Use Live GPS
+                  </button>
+                </div>
                 <select
                   value={selectedLocIdx}
-                  onChange={(e) => setSelectedLocIdx(Number(e.target.value))}
+                  onChange={(e) => {
+                    setSelectedLocIdx(Number(e.target.value));
+                    setLiveCoords(null);
+                    setGpsStatus('');
+                  }}
                   className="w-full rounded-xl border border-[#E3E0D8] bg-white px-3 py-2 text-sm focus:border-pine-600 focus:outline-none"
                 >
                   {JAIPUR_NEIGHBORHOODS.map((n, idx) => (
@@ -205,6 +255,7 @@ export default function AuthModal({ open, onClose, onAuthSuccess }) {
                     </option>
                   ))}
                 </select>
+                {gpsStatus && <p className="mt-1 text-[11px] font-bold text-pine-700">{gpsStatus}</p>}
               </div>
             </>
           )}

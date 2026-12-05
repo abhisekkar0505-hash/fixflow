@@ -23,6 +23,7 @@ const bookingSchema = new mongoose.Schema(
   {
     homeownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     technicianId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    preferredTechnicianId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     serviceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ServiceCatalog', required: true },
     tradeRole: {
       type: String,

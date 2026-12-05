@@ -9,6 +9,7 @@ async function formatBookingForViewer(bookingId, viewerUser) {
     .select('+otpPlainForOwner')
     .populate('homeownerId', 'name email phone subscriptionPlan addressLabel location')
     .populate('technicianId', 'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location')
+    .populate('preferredTechnicianId', 'name tradeRole ratingAverage completedJobsCount addressLabel')
     .populate('serviceId');
 
   if (!doc) return null;
@@ -33,6 +34,7 @@ async function emitBookingUpdate(io, bookingId) {
     .select('+otpPlainForOwner')
     .populate('homeownerId', 'name email phone subscriptionPlan addressLabel location')
     .populate('technicianId', 'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location')
+    .populate('preferredTechnicianId', 'name tradeRole ratingAverage completedJobsCount addressLabel')
     .populate('serviceId');
 
   if (!doc) return;

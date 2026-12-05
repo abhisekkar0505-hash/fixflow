@@ -1,5 +1,5 @@
 import React from 'react';
-import { BookOpen, RotateCcw, LogIn, Sparkles, ShieldCheck } from 'lucide-react';
+import { BookOpen, RotateCcw, LogIn, Sparkles, ShieldCheck, Users } from 'lucide-react';
 
 const DEMO_ROLES = [
   { email: 'homeowner@fixflow.in', label: '🏠 Homeowner (Pro)' },
@@ -13,6 +13,7 @@ export default function TeacherDemoBar({
   onQuickSwitch,
   onOpenBlueprint,
   onOpenAuth,
+  onOpenRoleGate,
   onResetDemo,
   switchingEmail,
   resetting,
@@ -73,6 +74,14 @@ export default function TeacherDemoBar({
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            onClick={onOpenRoleGate}
+            className="inline-flex items-center gap-1.5 rounded-full bg-pine-500/20 px-3 py-1.5 text-xs font-semibold text-pine-100 transition hover:bg-pine-500/30"
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>User / Worker Gate</span>
+          </button>
+
           <button
             onClick={onOpenAuth}
             className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-100 transition hover:bg-white/15"

@@ -1,6 +1,20 @@
-import React, { useState, useEffect } from 'react';
-import { XCircle, Check, ShieldCheck } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  XCircle,
+  Check,
+  ShieldCheck,
+  MapPin,
+  LocateFixed,
+  UserCheck,
+  AlertTriangle,
+  Star,
+} from 'lucide-react';
 import { apiRequest, JAIPUR_NEIGHBORHOODS } from '../api/client';
+
+const BOOKING_AREA_OPTIONS = [
+  ...JAIPUR_NEIGHBORHOODS,
+  { label: 'Connaught Place, New Delhi (Out-of-Range >250km Test)', lat: 28.6315, lng: 77.2167 },
+];
 
 export default function BookingScopeModal({
   service,
@@ -12,27 +26,97 @@ export default function BookingScopeModal({
 }) {
   const [scopeChecked, setScopeChecked] = useState(false);
   const [selectedLocIdx, setSelectedLocIdx] = useState(0);
+  const [liveCoords, setLiveCoords] = useState(null);
   const [customAddress, setCustomAddress] = useState('B-42, Malviya Nagar, Jaipur');
+  const [nearbyLoading, setNearbyLoading] = useState(false);
+  const [nearbyData, setNearbyData] = useState(null);
+  const [selectedWorkerId, setSelectedWorkerId] = useState(''); // '' = Auto-Dispatch
   const [submitting, setSubmitting] = useState(false);
+
+  const checkNearby = useCallback(
+    async (tradeRole, lat, lng) => {
+      if (!user || !tradeRole) return;
+      setNearbyLoading(true);
+      try {
+        const res = await apiRequest(
+          `/api/bookings/check-nearby?tradeRole=${encodeURIComponent(tradeRole)}&lat=${lat}&lng=${lng}`
+        );
+        setNearbyData(res);
+        // Default to first nearby worker if available so user sees actual worker ready to book
+        if (res.nearbyWorkers?.length > 0) {
+          setSelectedWorkerId((prev) =>
+            res.nearbyWorkers.some((w) => w._id === prev) ? prev : res.nearbyWorkers[0]._id
+          );
+        } else {
+          setSelectedWorkerId('');
+        }
+      } catch {
+        setNearbyData(null);
+      } finally {
+        setNearbyLoading(false);
+      }
+    },
+    [user]
+  );
 
   useEffect(() => {
     if (!service) return;
     setScopeChecked(false);
-    const addr = user?.addressLabel || JAIPUR_NEIGHBORHOODS[0].label;
+    const addr = user?.addressLabel || BOOKING_AREA_OPTIONS[0].label;
     setCustomAddress(addr);
-    const idx = JAIPUR_NEIGHBORHOODS.findIndex((n) => n.label === addr);
-    setSelectedLocIdx(idx >= 0 ? idx : 0);
-  }, [service, user?.addressLabel]);
+
+    const coords = user?.location?.coordinates;
+    const idx = BOOKING_AREA_OPTIONS.findIndex((n) => n.label === addr);
+    if (idx >= 0) {
+      setSelectedLocIdx(idx);
+      setLiveCoords(null);
+      checkNearby(service.tradeRole, BOOKING_AREA_OPTIONS[idx].lat, BOOKING_AREA_OPTIONS[idx].lng);
+    } else if (coords && coords.length === 2) {
+      setLiveCoords({ lat: coords[1], lng: coords[0] });
+      checkNearby(service.tradeRole, coords[1], coords[0]);
+    } else {
+      setSelectedLocIdx(0);
+      setLiveCoords(null);
+      checkNearby(service.tradeRole, BOOKING_AREA_OPTIONS[0].lat, BOOKING_AREA_OPTIONS[0].lng);
+    }
+  }, [service, user?.addressLabel, user?.location?.coordinates?.[0], user?.location?.coordinates?.[1], checkNearby]);
 
   if (!service) return null;
 
   const isPro = user?.subscriptionPlan === 'preventive_pro';
   const discount = isPro ? Math.round(service.fixedPrice * 0.15) : 0;
   const finalTotal = service.fixedPrice - discount;
+  const currentPreset = BOOKING_AREA_OPTIONS[selectedLocIdx] || BOOKING_AREA_OPTIONS[0];
+  const activeLat = liveCoords ? liveCoords.lat : currentPreset.lat;
+  const activeLng = liveCoords ? liveCoords.lng : currentPreset.lng;
+
+  const noNearbyWorkers = nearbyData && nearbyData.withinRangeCount === 0;
+
+  function handleDetectGps() {
+    if (!navigator.geolocation) {
+      notify?.('Geolocation is not supported in this browser.', 'error');
+      return;
+    }
+    setNearbyLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(5));
+        const lng = Number(pos.coords.longitude.toFixed(5));
+        setLiveCoords({ lat, lng });
+        setCustomAddress(`Live GPS (${lat}, ${lng})`);
+        checkNearby(service.tradeRole, lat, lng);
+      },
+      (err) => {
+        setNearbyLoading(false);
+        notify?.(`Could not get GPS (${err.message}). Choose an area below.`, 'warning');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  }
 
   async function handleConfirmBooking(e) {
     e.preventDefault();
-    if (!scopeChecked) return;
+    if (!scopeChecked || noNearbyWorkers) return;
 
     if (!user || user.role !== 'homeowner') {
       onRequireHomeowner?.();
@@ -41,19 +125,21 @@ export default function BookingScopeModal({
 
     setSubmitting(true);
     try {
-      const preset = JAIPUR_NEIGHBORHOODS[selectedLocIdx] || JAIPUR_NEIGHBORHOODS[0];
       const res = await apiRequest('/api/bookings', {
         method: 'POST',
         body: {
           serviceId: service._id,
-          address: customAddress || preset.label,
-          lat: preset.lat,
-          lng: preset.lng,
+          address: customAddress || currentPreset.label,
+          lat: activeLat,
+          lng: activeLng,
           scopeAccepted: true,
+          preferredTechnicianId: selectedWorkerId || null,
         },
       });
       notify?.(
-        `Booking confirmed! ₹${finalTotal} held safely in escrow. Alerted ${res.matchedTechniciansCount} verified nearby worker(s).`
+        selectedWorkerId
+          ? `Booking sent directly to your chosen nearby worker! ₹${finalTotal} held safely in escrow.`
+          : `Booking confirmed! ₹${finalTotal} held safely in escrow. Alerted ${res.matchedTechniciansCount} nearby worker(s).`
       );
       onBooked?.(res.booking);
       onClose();
@@ -70,11 +156,11 @@ export default function BookingScopeModal({
         <div className="flex items-start justify-between border-b border-[#EFECE5] pb-4">
           <div>
             <span className="inline-flex items-center gap-1 rounded-full bg-pine-50 px-3 py-1 text-xs font-bold text-pine-700">
-              <ShieldCheck className="h-3.5 w-3.5" /> Mandatory Scope-Lock Review
+              <ShieldCheck className="h-3.5 w-3.5" /> Mandatory Scope-Lock & Proximity Check
             </span>
             <h3 className="mt-2 text-xl font-extrabold text-ink">{service.title}</h3>
             <p className="text-xs text-slate-500">
-              Review exact work boundaries before locking your payment into safe escrow.
+              Confirm your location, choose a verified nearby worker, and lock work boundaries before booking.
             </p>
           </div>
           <button
@@ -117,57 +203,147 @@ export default function BookingScopeModal({
             </div>
           </div>
 
-          {/* Capped Spare Parts Preview */}
-          {service.allowedAddOns?.length > 0 && (
-            <div className="rounded-2xl border border-[#ECE9E1] bg-[#FAF9F6] p-3.5">
-              <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
-                Approved Spare Parts Rate Card (Only if needed — requires your live approval)
+          {/* Location + Live GPS */}
+          <div className="rounded-2xl border border-[#ECE9E1] bg-[#FAF9F6] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="flex items-center gap-1.5 text-xs font-extrabold text-ink">
+                <MapPin className="h-3.5 w-3.5 text-pine-600" />
+                <span>Service Location & Proximity Check (Max 15 km)</span>
               </p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {service.allowedAddOns.map((a) => (
-                  <span
-                    key={a.name}
-                    className="rounded-full border border-[#DFDCD4] bg-white px-3 py-1 text-[11px] font-semibold text-ink"
-                  >
-                    {a.name}: <strong>₹{a.price}</strong>
-                  </span>
-                ))}
+              <button
+                type="button"
+                onClick={handleDetectGps}
+                className="inline-flex items-center gap-1 rounded-full bg-pine-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-pine-700"
+              >
+                <LocateFixed className="h-3 w-3" /> Use My Live GPS
+              </button>
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                  Area / City Pin
+                </label>
+                <select
+                  value={liveCoords ? 'gps' : selectedLocIdx}
+                  onChange={(e) => {
+                    if (e.target.value === 'gps') return;
+                    const idx = Number(e.target.value);
+                    setSelectedLocIdx(idx);
+                    setLiveCoords(null);
+                    const chosen = BOOKING_AREA_OPTIONS[idx];
+                    setCustomAddress(chosen.label);
+                    checkNearby(service.tradeRole, chosen.lat, chosen.lng);
+                  }}
+                  className="w-full rounded-xl border border-[#DFDCD4] bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  {liveCoords && (
+                    <option value="gps">
+                      Live GPS ({liveCoords.lat}, {liveCoords.lng})
+                    </option>
+                  )}
+                  {BOOKING_AREA_OPTIONS.map((n, idx) => (
+                    <option key={n.label} value={idx}>
+                      {n.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                  Doorstep Address Note
+                </label>
+                <input
+                  required
+                  value={customAddress}
+                  onChange={(e) => setCustomAddress(e.target.value)}
+                  className="w-full rounded-xl border border-[#DFDCD4] bg-white px-3 py-2 text-xs"
+                />
               </div>
             </div>
-          )}
 
-          {/* Jaipur Neighborhood & Address */}
-          <div className="grid gap-3 md:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-bold text-slate-700">
-                Jaipur Area (GPS Pin)
-              </label>
-              <select
-                value={selectedLocIdx}
-                onChange={(e) => {
-                  const idx = Number(e.target.value);
-                  setSelectedLocIdx(idx);
-                  setCustomAddress(JAIPUR_NEIGHBORHOODS[idx].label);
-                }}
-                className="w-full rounded-xl border border-[#DFDCD4] bg-white px-3 py-2 text-xs font-semibold"
-              >
-                {JAIPUR_NEIGHBORHOODS.map((n, idx) => (
-                  <option key={n.label} value={idx}>
-                    {n.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-bold text-slate-700">
-                Doorstep Address Note
-              </label>
-              <input
-                required
-                value={customAddress}
-                onChange={(e) => setCustomAddress(e.target.value)}
-                className="w-full rounded-xl border border-[#DFDCD4] px-3 py-2 text-xs"
-              />
+            {/* Nearby Worker Selection */}
+            <div className="border-t border-[#E5E2DA] pt-3">
+              <p className="mb-2 flex items-center gap-1.5 text-xs font-extrabold text-ink">
+                <UserCheck className="h-3.5 w-3.5 text-pine-600" />
+                <span>Choose & Book a Nearby Verified Worker</span>
+              </p>
+
+              {nearbyLoading ? (
+                <p className="text-xs text-slate-500">Checking nearby verified workers within 15 km...</p>
+              ) : noNearbyWorkers ? (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <div>
+                    <p className="font-extrabold">
+                      No verified worker is nearby your location (within 15 km)!
+                    </p>
+                    <p className="mt-0.5">
+                      {nearbyData.nearestDistanceMeters !== null
+                        ? `Nearest verified worker is ${(nearbyData.nearestDistanceMeters / 1000).toFixed(1)} km away. Booking is blocked so you don't wait hours. Switch to a Jaipur area or move a worker near your GPS in the Worker Portal.`
+                        : 'No verified online workers are active for this trade right now (if Carpenter, approve KYC in Manager Console first).'}
+                    </p>
+                  </div>
+                </div>
+              ) : nearbyData?.nearbyWorkers?.length > 0 ? (
+                <div className="space-y-2">
+                  {nearbyData.nearbyWorkers.map((w) => (
+                    <label
+                      key={w._id}
+                      className={`flex cursor-pointer items-center justify-between rounded-xl border p-3 text-xs transition ${
+                        selectedWorkerId === w._id
+                          ? 'border-pine-600 bg-pine-50/70'
+                          : 'border-[#DFDCD4] bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          type="radio"
+                          name="chosenWorker"
+                          checked={selectedWorkerId === w._id}
+                          onChange={() => setSelectedWorkerId(w._id)}
+                          className="accent-pine-600"
+                        />
+                        <div>
+                          <p className="font-extrabold text-ink">{w.name}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {w.addressLabel} • {w.completedJobsCount} jobs
+                          </p>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-800">
+                          {(w.distanceMeters / 1000).toFixed(1)} km away
+                        </span>
+                        <p className="mt-0.5 flex items-center justify-end gap-0.5 text-[11px] font-bold text-amber-700">
+                          <Star className="h-3 w-3 fill-amber-400 text-amber-500" /> {w.ratingAverage}
+                        </p>
+                      </div>
+                    </label>
+                  ))}
+
+                  <label
+                    className={`flex cursor-pointer items-center justify-between rounded-xl border p-2.5 text-xs ${
+                      selectedWorkerId === ''
+                        ? 'border-pine-600 bg-pine-50/70'
+                        : 'border-[#DFDCD4] bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="radio"
+                        name="chosenWorker"
+                        checked={selectedWorkerId === ''}
+                        onChange={() => setSelectedWorkerId('')}
+                        className="accent-pine-600"
+                      />
+                      <span className="font-bold text-ink">
+                        Auto-Dispatch to Fastest Nearby Worker ({nearbyData.withinRangeCount} available)
+                      </span>
+                    </div>
+                  </label>
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -208,11 +384,13 @@ export default function BookingScopeModal({
             </div>
             <button
               type="submit"
-              disabled={!scopeChecked || submitting}
+              disabled={!scopeChecked || submitting || noNearbyWorkers}
               className="rounded-2xl bg-pine-600 px-6 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-pine-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               {submitting
                 ? 'Dispatching...'
+                : noNearbyWorkers
+                ? 'No Worker Within 15 km'
                 : user?.role !== 'homeowner'
                 ? 'Switch to Homeowner & Book'
                 : `Hold ₹${finalTotal} & Book Worker`}

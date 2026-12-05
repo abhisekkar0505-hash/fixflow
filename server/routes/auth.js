@@ -153,7 +153,7 @@ router.patch('/online-status', authenticate, async (req, res) => {
 // PATCH /api/auth/location
 router.patch('/location', authenticate, async (req, res) => {
   try {
-    const { lat, lng } = req.body;
+    const { lat, lng, addressLabel } = req.body;
     const parsedLat = Number(lat);
     const parsedLng = Number(lng);
     if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
@@ -164,6 +164,9 @@ router.patch('/location', authenticate, async (req, res) => {
       type: 'Point',
       coordinates: [parsedLng, parsedLat],
     };
+    if (typeof addressLabel === 'string' && addressLabel.trim()) {
+      req.user.addressLabel = addressLabel.trim();
+    }
     await req.user.save();
 
     const io = req.app.get('io');
