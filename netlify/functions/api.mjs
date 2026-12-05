@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { getStore } from '@netlify/blobs';
+import { ensureMongoConnected } from '../lib/mongoAdapter.mjs';
+import { handleMongoRoute } from '../lib/mongoHandlers.mjs';
 
 const STATE_STORE = 'fixflow-state';
 const UPLOADS_STORE = 'fixflow-uploads';
@@ -669,10 +671,26 @@ export default async (req) => {
       });
     }
 
+    // Use MongoDB Atlas automatically whenever MONGODB_URI is set in Netlify Env Vars
+    if (await ensureMongoConnected(SERVICES_TEMPLATE)) {
+      return await handleMongoRoute({
+        req,
+        url,
+        pathname,
+        method,
+        jwtSecret: JWT_SECRET,
+        tradeRules: TRADE_RULES,
+        servicesTemplate: SERVICES_TEMPLATE,
+        haversineDistanceMeters,
+        saveUploadFile,
+      });
+    }
+
     if (method === 'GET' && pathname === '/api/health') {
       return json({
         ok: true,
         service: 'FixFlow API (Netlify + Blobs)',
+        storage: 'netlify-blobs',
         timestamp: new Date().toISOString(),
       });
     }

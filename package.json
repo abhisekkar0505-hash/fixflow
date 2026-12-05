@@ -13,6 +13,7 @@
   "dependencies": {
     "@netlify/blobs": "^11.1.12",
     "bcryptjs": "^2.4.3",
-    "jsonwebtoken": "^9.0.2"
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.5"
   }
 }
