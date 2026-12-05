@@ -33,13 +33,15 @@ export async function ensureMongoConnected(servicesTemplate) {
         if (count === 0 && servicesTemplate) {
           await seedMongoDatabase(servicesTemplate);
         } else if (servicesTemplate) {
-          const cleaningServices = servicesTemplate.filter((s) => s.tradeRole === 'CLEANING');
-          for (const svc of cleaningServices) {
-            await ServiceCatalog.findOneAndUpdate(
-              { tradeRole: svc.tradeRole, title: svc.title },
-              { $setOnInsert: svc },
-              { upsert: true }
-            );
+          const svcCount = await ServiceCatalog.countDocuments();
+          if (svcCount < servicesTemplate.length) {
+            for (const svc of servicesTemplate) {
+              await ServiceCatalog.findOneAndUpdate(
+                { tradeRole: svc.tradeRole, title: svc.title },
+                { $setOnInsert: svc },
+                { upsert: true }
+              );
+            }
           }
           const hasCleaningTech = await User.exists({ email: 'cleaning@fixflow.in' });
           if (!hasCleaningTech) {

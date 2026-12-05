@@ -45,9 +45,9 @@ export default function SiteNavbar({
 
   return (
     <header className="relative z-40 border-b border-[#E5E2DA] bg-white/95 backdrop-blur">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2.5 sm:py-3">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-2.5 sm:py-3">
         {/* Left: Logo + English Location Pill */}
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:flex-initial">
+        <div className="flex min-w-0 shrink items-center gap-2">
           <button
             type="button"
             onClick={() => onNavigate('/')}
@@ -56,7 +56,7 @@ export default function SiteNavbar({
             <span className="flex h-9 w-9 items-center justify-center rounded-2xl bg-pine-600 text-sm font-black text-white shadow-sm">
               FF
             </span>
-            <div className="hidden sm:block">
+            <div className="hidden xl:block">
               <span className="block text-base font-black tracking-tight text-ink">FixFlow</span>
               <span className="block text-[10px] font-semibold uppercase tracking-wider text-pine-700">
                 Scope-Lock Care
@@ -68,7 +68,7 @@ export default function SiteNavbar({
           <button
             type="button"
             onClick={onOpenLocationModal}
-            className="flex min-w-0 max-w-[230px] items-center gap-1.5 rounded-full border border-[#DFDCD4] bg-[#FAF9F6] px-3 py-1.5 text-left text-xs transition hover:border-pine-600 hover:bg-pine-50/40 sm:max-w-[260px]"
+            className="flex min-w-0 max-w-[165px] items-center gap-1.5 rounded-full border border-[#DFDCD4] bg-[#FAF9F6] px-2.5 py-1.5 text-left text-xs transition hover:border-pine-600 hover:bg-pine-50/40 xl:max-w-[220px] xl:px-3"
             title={userLocation?.englishAddress || 'Share your service location'}
           >
             <MapPin className="h-3.5 w-3.5 shrink-0 text-pine-600" />
@@ -78,11 +78,11 @@ export default function SiteNavbar({
         </div>
 
         {/* Desktop & Tablet Horizontal Navigation */}
-        <nav className="hidden items-center gap-1 md:flex">
+        <nav className="hidden shrink-0 items-center gap-1 md:flex">
           <button
             type="button"
             onClick={() => onNavigate('/')}
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition ${
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-xs font-bold transition xl:px-3 ${
               currentPath === '/' ? 'bg-ink text-white shadow-sm' : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
             }`}
           >
@@ -93,7 +93,7 @@ export default function SiteNavbar({
           <button
             type="button"
             onClick={() => onNavigate('/services')}
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition ${
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-xs font-bold transition xl:px-3 ${
               isServicesActive ? 'bg-ink text-white shadow-sm' : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
             }`}
           >
@@ -106,7 +106,7 @@ export default function SiteNavbar({
             <button
               type="button"
               onClick={() => setDeptMenuOpen((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-xs font-bold transition xl:px-3 ${
                 isDeptActive || deptMenuOpen
                   ? 'bg-ink text-white shadow-sm'
                   : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
@@ -164,7 +164,7 @@ export default function SiteNavbar({
           <button
             type="button"
             onClick={() => onNavigate('/worker-portal')}
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition ${
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-xs font-bold transition ${
               isWorkerActive ? 'bg-ink text-white shadow-sm' : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
             }`}
           >
@@ -175,7 +175,7 @@ export default function SiteNavbar({
           <button
             type="button"
             onClick={() => onNavigate('/custom-problem')}
-            className={`hidden items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition xl:inline-flex ${
+            className={`hidden items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-xs font-bold transition 2xl:inline-flex ${
               currentPath === '/custom-problem'
                 ? 'bg-ink text-white shadow-sm'
                 : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
@@ -188,7 +188,7 @@ export default function SiteNavbar({
           <button
             type="button"
             onClick={() => onNavigate('/about')}
-            className={`hidden items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition lg:inline-flex ${
+            className={`hidden items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-xs font-bold transition lg:inline-flex ${
               currentPath === '/about' ? 'bg-ink text-white shadow-sm' : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
             }`}
           >
@@ -200,7 +200,7 @@ export default function SiteNavbar({
             <button
               type="button"
               onClick={() => onNavigate('/admin')}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-xs font-bold transition ${
                 currentPath === '/admin' ? 'bg-ink text-white shadow-sm' : 'text-slate-600 hover:bg-[#F3F1EB] hover:text-ink'
               }`}
             >
@@ -211,11 +211,11 @@ export default function SiteNavbar({
         </nav>
 
         {/* Right CTA Pill (Desktop) */}
-        <div className="hidden items-center gap-2 lg:flex">
+        <div className="hidden shrink-0 items-center gap-2 xl:flex">
           <button
             type="button"
             onClick={() => onNavigate('/services')}
-            className="whitespace-nowrap rounded-full bg-pine-600 px-4 py-1.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-pine-700"
+            className="whitespace-nowrap rounded-full bg-pine-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-pine-700"
           >
             Book a Worker
           </button>
