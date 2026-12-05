@@ -32,6 +32,31 @@ export async function ensureMongoConnected(servicesTemplate) {
         const count = await User.countDocuments();
         if (count === 0 && servicesTemplate) {
           await seedMongoDatabase(servicesTemplate);
+        } else if (servicesTemplate) {
+          const cleaningServices = servicesTemplate.filter((s) => s.tradeRole === 'CLEANING');
+          const hasCleaningSvc = await ServiceCatalog.exists({ tradeRole: 'CLEANING' });
+          if (!hasCleaningSvc && cleaningServices.length > 0) {
+            await ServiceCatalog.insertMany(cleaningServices);
+          }
+          const hasCleaningTech = await User.exists({ email: 'cleaning@fixflow.in' });
+          if (!hasCleaningTech) {
+            await User.create({
+              name: 'Deep Cleaning Specialist',
+              email: 'cleaning@fixflow.in',
+              password: 'password123',
+              phone: '+91 98290 11005',
+              role: 'technician',
+              tradeRole: 'CLEANING',
+              isVerified: true,
+              isOnline: true,
+              ratingAverage: 4.9,
+              ratingCount: 31,
+              completedJobsCount: 31,
+              addressLabel: 'C-Scheme, Ashok Marg, Jaipur',
+              kycDocumentNote: 'Verified Hygiene & Steam Clean Crew #RJ-CL-308',
+              location: { type: 'Point', coordinates: [75.7873, 26.9124] },
+            });
+          }
         }
         return true;
       })
@@ -144,6 +169,23 @@ export async function seedMongoDatabase(servicesTemplate) {
   });
 
   await User.create({
+    name: 'Deep Cleaning Specialist',
+    email: 'cleaning@fixflow.in',
+    password: 'password123',
+    phone: '+91 98290 11005',
+    role: 'technician',
+    tradeRole: 'CLEANING',
+    isVerified: true,
+    isOnline: true,
+    ratingAverage: 4.9,
+    ratingCount: 31,
+    completedJobsCount: 31,
+    addressLabel: 'C-Scheme, Ashok Marg, Jaipur',
+    kycDocumentNote: 'Verified Hygiene & Steam Clean Crew #RJ-CL-308',
+    location: { type: 'Point', coordinates: [75.7873, 26.9124] },
+  });
+
+  await User.create({
     name: 'Carpenter',
     email: 'carpenter@fixflow.in',
     password: 'password123',
@@ -162,8 +204,6 @@ export async function seedMongoDatabase(servicesTemplate) {
 
   const createdServices = await ServiceCatalog.insertMany(tpl);
   const acService = createdServices.find((s) => s.tradeRole === 'APPLIANCE_HVAC');
-  const otpPlain = '4829';
-  const otpHash = await bcrypt.hash(otpPlain, 8);
   const basePrice = acService.fixedPrice;
   const discountAmount = Math.round(basePrice * 0.15);
   const totalAmount = basePrice - discountAmount;

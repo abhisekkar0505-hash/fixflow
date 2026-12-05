@@ -17,12 +17,13 @@ import {
   Hammer,
   UserCheck,
 } from 'lucide-react';
-import { TRADE_META, JAIPUR_NEIGHBORHOODS } from '../api/client';
+import { TRADE_META, DEPARTMENTS_CATALOG, JAIPUR_NEIGHBORHOODS } from '../api/client';
 
 function TradeIcon({ tradeRole, className = 'h-5 w-5' }) {
   if (tradeRole === 'PLUMBING') return <Wrench className={className} />;
   if (tradeRole === 'ELECTRICAL') return <Zap className={className} />;
   if (tradeRole === 'APPLIANCE_HVAC') return <Snowflake className={className} />;
+  if (tradeRole === 'CLEANING') return <Sparkles className={className} />;
   return <Hammer className={className} />;
 }
 
@@ -354,23 +355,29 @@ export default function LandingPage({
                 Strict Trade Boundaries
               </span>
               <h2 className="mt-2 text-2xl font-black text-ink">
-                Four Specialist Worker Types & What They Will / Will Not Do
+                Five Specialist Departments &amp; Strict Scope Boundaries
               </h2>
               <p className="mt-1 text-sm text-slate-600">
-                Workers only accept jobs inside their certified trade. No unsafe cross-trade improvisation.
+                Technicians only accept jobs inside their certified department. Click any department to jump directly to its fixed-price catalog.
               </p>
             </div>
-            <button
-              onClick={() => onNavigate('/book')}
-              className="rounded-full border border-[#DFDCD4] px-4 py-2 text-xs font-bold text-ink hover:bg-[#FAF9F6]"
-            >
-              Browse Services by Trade →
-            </button>
+            <div className="flex flex-wrap gap-2">
+              {DEPARTMENTS_CATALOG.map((dept) => (
+                <button
+                  key={dept.slug}
+                  onClick={() => onNavigate(dept.path)}
+                  className="rounded-full border border-[#DFDCD4] bg-white px-3.5 py-1.5 text-xs font-bold text-ink hover:border-pine-600 hover:text-pine-700"
+                >
+                  {dept.shortName} →
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="mt-6 grid gap-5 md:grid-cols-2">
             {tradeRules.map((rule) => {
-              const meta = TRADE_META[rule.tradeRole];
+              const meta = TRADE_META[rule.tradeRole] || TRADE_META.PLUMBING;
+              const matchedDept = DEPARTMENTS_CATALOG.find((d) => d.tradeRole === rule.tradeRole);
               return (
                 <div
                   key={rule.tradeRole}
@@ -387,10 +394,12 @@ export default function LandingPage({
                       </div>
                     </div>
                     <button
-                      onClick={() => onNavigate('/book', { trade: rule.tradeRole })}
+                      onClick={() =>
+                        onNavigate(matchedDept ? matchedDept.path : '/book', { trade: rule.tradeRole })
+                      }
                       className={`rounded-full border px-3 py-1 text-[11px] font-bold transition hover:opacity-80 ${meta.badgeClass}`}
                     >
-                      Book {meta.short} →
+                      Explore {meta.short} →
                     </button>
                   </div>
 

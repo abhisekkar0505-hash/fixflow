@@ -2,9 +2,10 @@ import React from 'react';
 import { BookOpen, RotateCcw, LogIn, Sparkles, ShieldCheck, Users } from 'lucide-react';
 
 const DEMO_ROLES = [
-  { email: 'homeowner@fixflow.in', label: '🏠 Homeowner (Pro)' },
+  { email: 'homeowner@fixflow.in', label: '🏠 Customer (Pro)' },
   { email: 'plumber@fixflow.in', label: '🔧 Plumber' },
   { email: 'electrician@fixflow.in', label: '⚡ Electrician' },
+  { email: 'cleaning@fixflow.in', label: '✨ Cleaning' },
   { email: 'admin@fixflow.in', label: '🛡️ Manager' },
 ];
 

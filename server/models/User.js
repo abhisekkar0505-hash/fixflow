@@ -14,7 +14,7 @@ const userSchema = new mongoose.Schema(
     },
     tradeRole: {
       type: String,
-      enum: ['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY', 'NONE'],
+      enum: ['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CLEANING', 'CARPENTRY', 'NONE'],
       default: 'NONE',
     },
     isVerified: { type: Boolean, default: false },

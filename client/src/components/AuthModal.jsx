@@ -210,6 +210,7 @@ export default function AuthModal({
                       <option value="PLUMBING">Plumber (Taps, Drains, Flush Tanks)</option>
                       <option value="ELECTRICAL">Electrician (Switches, MCB, Fans)</option>
                       <option value="APPLIANCE_HVAC">AC & Appliance Repairer (AC, Washer, RO)</option>
+                      <option value="CLEANING">Deep Cleaning Specialist (Kitchen, Bath, Steam)</option>
                       <option value="CARPENTRY">Carpenter (Locks, Hinges, Curtains)</option>
                     </select>
                   </div>

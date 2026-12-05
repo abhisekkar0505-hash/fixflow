@@ -35,7 +35,7 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ message: 'Registration role must be homeowner or technician.' });
     }
 
-    if (role === 'technician' && !['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'].includes(tradeRole)) {
+    if (role === 'technician' && !['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CLEANING', 'CARPENTRY'].includes(tradeRole)) {
       return res.status(400).json({ message: 'Please select a valid specialist trade for technician registration.' });
     }
 

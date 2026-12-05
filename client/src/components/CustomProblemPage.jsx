@@ -14,12 +14,13 @@ import {
   ArrowRight,
   FileText,
 } from 'lucide-react';
-import { apiRequest, JAIPUR_NEIGHBORHOODS } from '../api/client';
+import { apiRequest, JAIPUR_NEIGHBORHOODS, emitCrossTabSync } from '../api/client';
 
 const CATEGORY_OPTIONS = [
   { value: 'PLUMBING', label: 'Plumbing (Leaks, Taps, Drains, Pipes)' },
   { value: 'ELECTRICAL', label: 'Electrical (Wiring, Switches, Fans, MCB)' },
   { value: 'APPLIANCE_HVAC', label: 'AC & Appliances (Cooling, Washer, RO)' },
+  { value: 'CLEANING', label: 'Deep Home Cleaning (Kitchen, Bath, Sanitization)' },
   { value: 'CARPENTRY', label: 'Carpentry (Locks, Hinges, Doors, Fixtures)' },
 ];
 
@@ -208,6 +209,7 @@ export default function CustomProblemPage({
         body: fd,
       });
       notify?.(`Custom request "${customTitle.trim()}" submitted! ₹${finalTotal} inspection escrow locked.`);
+      emitCrossTabSync('BOOKING_CREATED', res.booking);
       onBooked?.(res.booking);
       navigate?.('/book');
     } catch (err) {

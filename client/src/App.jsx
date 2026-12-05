@@ -1,10 +1,20 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { io } from 'socket.io-client';
 import { CheckCircle2, AlertCircle, Info } from 'lucide-react';
-import { apiRequest, getStoredToken, setStoredToken } from './api/client';
+import {
+  apiRequest,
+  getStoredToken,
+  setStoredToken,
+  DEPARTMENTS_CATALOG,
+  subscribeCrossTabSync,
+} from './api/client';
 import TeacherDemoBar from './components/TeacherDemoBar';
 import SiteNavbar from './components/SiteNavbar';
+import MobileBottomNav from './components/MobileBottomNav';
+import SwiggyLocationModal from './components/SwiggyLocationModal';
 import LandingPage from './components/LandingPage';
+import DepartmentPage from './components/DepartmentPage';
+import AboutPage from './components/AboutPage';
 import HowItWorksPage from './components/HowItWorksPage';
 import BookingScopeModal from './components/BookingScopeModal';
 import BlueprintModal from './components/BlueprintModal';
@@ -17,10 +27,25 @@ import AdminDashboard from './components/AdminDashboard';
 import CustomProblemPage from './components/CustomProblemPage';
 import BookingHistoryPage from './components/BookingHistoryPage';
 
-const VALID_PATHS = ['/', '/book', '/custom-problem', '/history', '/how-it-works', '/worker', '/admin'];
+const VALID_PATHS = [
+  '/',
+  '/bookings',
+  '/book',
+  '/custom-problem',
+  '/history',
+  '/how-it-works',
+  '/worker',
+  '/admin',
+  '/about',
+];
 
 function normalizePath(pathname) {
-  return VALID_PATHS.includes(pathname) ? pathname : '/';
+  if (VALID_PATHS.includes(pathname)) return pathname;
+  if (pathname.startsWith('/departments/')) {
+    const slug = pathname.slice('/departments/'.length);
+    if (DEPARTMENTS_CATALOG.some((d) => d.slug === slug)) return pathname;
+  }
+  return '/';
 }
 
 export default function App() {
@@ -42,6 +67,7 @@ export default function App() {
   const [resetting, setResetting] = useState(false);
   const [blueprintOpen, setBlueprintOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
+  const [locationModalOpen, setLocationModalOpen] = useState(false);
   const [authDefaultMode, setAuthDefaultMode] = useState('login');
   const [authDefaultRole, setAuthDefaultRole] = useState('homeowner');
   const [roleGateOpen, setRoleGateOpen] = useState(() => !sessionStorage.getItem('fixflow_role_chosen'));
@@ -310,6 +336,7 @@ export default function App() {
           'plumber@fixflow.in',
           'electrician@fixflow.in',
           'appliance@fixflow.in',
+          'cleaning@fixflow.in',
           'carpenter@fixflow.in',
           'admin@fixflow.in',
         ].includes(curEmail)
@@ -403,6 +430,19 @@ export default function App() {
       mounted = false;
     };
   }, []);
+
+  // Cross-tab instant synchronization via localStorage 'storage' event + BroadcastChannel
+  useEffect(() => {
+    return subscribeCrossTabSync((event) => {
+      const cur = userRef.current;
+      if (!cur) return;
+      if (event?.type === 'LOCATION_UPDATED' && event?.payload?._id === cur._id) {
+        setUser(event.payload);
+        userRef.current = event.payload;
+      }
+      refreshRoleData(cur);
+    });
+  }, [refreshRoleData]);
 
   // Real browser watchPosition streaming ONLY when BOTH browser permission is granted AND assigned booking has explicit liveLocationConsent + locationSharingActive
   const activeLiveBookingIds =
@@ -534,7 +574,27 @@ export default function App() {
       );
     }
 
-    if (currentPath === '/book') {
+    if (currentPath.startsWith('/departments/')) {
+      const slug = currentPath.slice('/departments/'.length);
+      return (
+        <DepartmentPage
+          slug={slug}
+          user={user}
+          services={services}
+          tradeRules={tradeRules}
+          bookings={bookings}
+          onSelectServiceToBook={(svc) => setBookingModalService(svc)}
+          onOpenLocationModal={() => setLocationModalOpen(true)}
+          onNavigate={navigate}
+        />
+      );
+    }
+
+    if (currentPath === '/about') {
+      return <AboutPage onNavigate={navigate} />;
+    }
+
+    if (currentPath === '/book' || currentPath === '/bookings') {
       return (
         <HomeownerPortal
           user={user}
@@ -650,10 +710,11 @@ export default function App() {
         user={user}
         activeBookingsCount={activeBookingsCount}
         onNavigate={navigate}
+        onOpenLocationModal={() => setLocationModalOpen(true)}
       />
 
       {/* Toast Notifications */}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-[90] flex max-w-sm flex-col gap-2">
+      <div className="pointer-events-none fixed bottom-20 right-4 z-[90] flex max-w-sm flex-col gap-2 md:bottom-4">
         {toasts.map((t) => (
           <div
             key={t.id}
@@ -677,20 +738,60 @@ export default function App() {
         ))}
       </div>
 
-      <main className="flex-1">{renderMainContent()}</main>
+      <main className="flex-1 pb-16 md:pb-0">{renderMainContent()}</main>
 
-      <footer className="border-t border-[#E5E2DA] bg-white py-6 text-center text-xs text-slate-500">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4">
-          <p className="font-bold text-ink">
-            FixFlow — Transparent, Preventive Home Maintenance at the Speed of On-Demand Service
-          </p>
-          <p>
-            Created by <span className="font-bold text-pine-700">Abhisek Kar</span>,{' '}
-            <span className="font-bold text-pine-700">Arni Dubey</span> &{' '}
-            <span className="font-bold text-pine-700">Divyanshu Banga</span>
-          </p>
+      <footer className="border-t border-[#E5E2DA] bg-white py-6 pb-20 text-center text-xs text-slate-500 md:pb-6">
+        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-4 px-4 lg:flex-row">
+          <div className="space-y-1 text-left">
+            <p className="font-extrabold text-ink">
+              FixFlow HomeCare — Scope-Locked Services, Unique OTP Security &amp; Live GPS Matching
+            </p>
+            <p>
+              Created by <span className="font-bold text-pine-700">Abhisek Kar</span>,{' '}
+              <span className="font-bold text-pine-700">Arni Dubey</span> &amp;{' '}
+              <span className="font-bold text-pine-700">Divyanshu Banga</span>
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 font-bold text-slate-600">
+            {DEPARTMENTS_CATALOG.map((d) => (
+              <button
+                key={d.slug}
+                type="button"
+                onClick={() => navigate(d.path)}
+                className="hover:text-pine-700"
+              >
+                {d.shortName}
+              </button>
+            ))}
+            <button type="button" onClick={() => navigate('/bookings')} className="hover:text-pine-700">
+              Bookings
+            </button>
+            <button type="button" onClick={() => navigate('/worker')} className="hover:text-pine-700">
+              Worker
+            </button>
+            <button type="button" onClick={() => navigate('/about')} className="text-pine-700 underline hover:text-pine-900">
+              About FixFlow
+            </button>
+          </div>
         </div>
       </footer>
+
+      <MobileBottomNav
+        currentPath={currentPath}
+        activeBookingsCount={activeBookingsCount}
+        onNavigate={navigate}
+      />
+
+      <SwiggyLocationModal
+        open={locationModalOpen}
+        user={user}
+        onClose={() => setLocationModalOpen(false)}
+        onUserUpdated={(u) => {
+          setUser(u);
+          userRef.current = u;
+        }}
+        notify={notify}
+      />
 
       <BookingScopeModal
         service={bookingModalService}

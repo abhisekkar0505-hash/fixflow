@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   Radio,
   ShieldAlert,
@@ -12,6 +13,9 @@ import {
   CheckCircle2,
   XCircle,
   Wrench,
+  QrCode,
+  Banknote,
+  X,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -19,6 +23,8 @@ import {
   TRADE_META,
   STATUS_META,
   createDemoSnapshotFile,
+  emitCrossTabSync,
+  estimateEtaMins,
 } from '../api/client';
 import LiveMap from './LiveMap';
 import JobChat from './JobChat';
@@ -37,6 +43,8 @@ export default function WorkerDashboard({
   const [beforeFiles, setBeforeFiles] = useState({});
   const [afterFiles, setAfterFiles] = useState({});
   const [otpInputs, setOtpInputs] = useState({});
+  const [otpErrors, setOtpErrors] = useState({});
+  const [paymentModalBooking, setPaymentModalBooking] = useState(null);
   const [selectedAddOns, setSelectedAddOns] = useState({});
   const [quoteDescriptions, setQuoteDescriptions] = useState({});
   const [quoteAmounts, setQuoteAmounts] = useState({});
@@ -71,6 +79,7 @@ export default function WorkerDashboard({
     try {
       await apiRequest(`/api/bookings/${bookingId}/accept`, { method: 'PATCH' });
       await onBookingsRefresh();
+      emitCrossTabSync('BOOKING_ACCEPTED', { bookingId });
       notify('Job locked exclusively to you! Head to customer location.');
     } catch (err) {
       notify(err.message, 'error');
@@ -85,6 +94,7 @@ export default function WorkerDashboard({
     try {
       await apiRequest(`/api/bookings/${bookingId}/reject`, { method: 'PATCH' });
       await onBookingsRefresh();
+      emitCrossTabSync('BOOKING_REJECTED', { bookingId });
       notify('Job declined and removed from your feed.');
     } catch (err) {
       notify(err.message, 'error');
@@ -206,6 +216,57 @@ export default function WorkerDashboard({
       });
       await onBookingsRefresh();
       notify(`Spare part request sent to customer for approval!`);
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleVerifyStartOtp(bookingId) {
+    const otp = (otpInputs[bookingId] || '').trim();
+    if (!/^\d{4}$/.test(otp)) {
+      const msg = 'Enter the valid 4-digit Start OTP from the customer.';
+      setOtpErrors((prev) => ({ ...prev, [bookingId]: msg }));
+      notify(msg, 'error');
+      return;
+    }
+    setBusyId(bookingId);
+    setOtpErrors((prev) => ({ ...prev, [bookingId]: '' }));
+    try {
+      await apiRequest(`/api/bookings/${bookingId}/verify-otp`, {
+        method: 'POST',
+        body: { otp },
+      });
+      setOtpInputs((prev) => ({ ...prev, [bookingId]: '' }));
+      await onBookingsRefresh();
+      emitCrossTabSync('BOOKING_OTP_VERIFIED', { bookingId });
+      notify('Start OTP verified! Status is now In Progress.');
+    } catch (err) {
+      setOtpErrors((prev) => ({ ...prev, [bookingId]: err.message }));
+      notify(err.message, 'error');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleCollectPayment(booking, paymentMethod) {
+    setBusyId(booking._id);
+    try {
+      await apiRequest(`/api/bookings/${booking._id}/collect-payment`, {
+        method: 'POST',
+        body: { paymentMethod },
+      });
+      setPaymentModalBooking(null);
+      const meRes = await apiRequest('/api/auth/me');
+      onUserUpdated(meRes.user);
+      await onBookingsRefresh();
+      emitCrossTabSync('BOOKING_COMPLETED', { bookingId: booking._id, paymentMethod });
+      notify(
+        paymentMethod === 'ONLINE_QR'
+          ? `Online QR payment confirmed! ₹${booking.totalAmount} settled & digital receipt synced.`
+          : `Cash collection confirmed! ₹${booking.totalAmount} settled & digital receipt synced.`
+      );
     } catch (err) {
       notify(err.message, 'error');
     } finally {
@@ -404,9 +465,7 @@ export default function WorkerDashboard({
                       </div>
                       <span className="text-xs font-bold text-pine-700">
                         {job.distanceMeters !== undefined
-                          ? job.distanceMeters < 1000
-                            ? `${job.distanceMeters}m away`
-                            : `${(job.distanceMeters / 1000).toFixed(1)} km away`
+                          ? `${(job.distanceMeters / 1000).toFixed(1)} km • ~${estimateEtaMins(job.distanceMeters)}m ETA`
                           : 'Nearby'}
                       </span>
                     </div>
@@ -605,55 +664,89 @@ export default function WorkerDashboard({
                 {booking.status === 'ASSIGNED' && (
                   <div className="space-y-3 rounded-2xl border border-sky-200 bg-sky-50/60 p-4">
                     <h3 className="text-sm font-extrabold text-ink">
-                      Step 1: Travel & Live GPS Arrival Check (&le; 150m)
+                      Step 1: Travel &amp; Mark Doorstep Arrival (&le; 150m GPS)
                     </h3>
                     <p className="text-xs text-slate-600">
-                      Use the interactive map &ldquo;Navigate to Customer&rdquo; button to reach the doorstep, then verify your live GPS coordinates below.
+                      Use &ldquo;Navigate to Customer&rdquo; on the map to reach the location, then confirm arrival — or verify the Start OTP directly once with the customer.
                     </p>
                     <button
                       type="button"
                       onClick={() => handleArrive(booking._id)}
                       disabled={busyId === booking._id}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-pine-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-pine-700 disabled:opacity-60"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-sky-700 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-sky-800 disabled:opacity-60"
                     >
                       <Navigation className="h-3.5 w-3.5" />
-                      {busyId === booking._id ? 'Verifying Real GPS...' : 'Verify Live GPS & Mark Arrived'}
+                      {busyId === booking._id ? 'Verifying Real GPS...' : 'Mark Arrived (Verify GPS)'}
                     </button>
                   </div>
                 )}
 
-                {/* STEP 2: MANDATORY BEFORE PHOTO */}
-                {booking.status === 'ARRIVED' && (
-                  <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4">
+                {/* STEP 2: ENTER CUSTOMER 4-DIGIT START OTP (NEVER DISPLAYED TO WORKER) */}
+                {['ASSIGNED', 'ARRIVED'].includes(booking.status) && (
+                  <div className="space-y-3 rounded-2xl border-2 border-pine-500/40 bg-pine-50/60 p-4">
                     <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-ink">
-                      <Camera className="h-4 w-4 text-indigo-600" />
-                      Step 2: Upload Mandatory Before Photo
+                      <KeyRound className="h-4 w-4 text-pine-700" />
+                      Step 2: Enter Customer&apos;s 4-Digit Start OTP to Begin Work
                     </h3>
                     <p className="text-xs text-slate-600">
-                      Protects you from being blamed for pre-existing household damage.
+                      Ask the customer for the unique 4-digit Start OTP shown on their screen. Status moves to <strong>In Progress</strong> only after backend PIN verification.
                     </p>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) =>
-                        setBeforeFiles((prev) => ({ ...prev, [booking._id]: e.target.files?.[0] }))
-                      }
-                      className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-xl file:border-0 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-ink"
-                    />
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={otpInputs[booking._id] || ''}
+                        onChange={(e) => {
+                          setOtpErrors((prev) => ({ ...prev, [booking._id]: '' }));
+                          setOtpInputs((prev) => ({
+                            ...prev,
+                            [booking._id]: e.target.value.replace(/\D/g, ''),
+                          }));
+                        }}
+                        placeholder="4-Digit PIN"
+                        className="w-36 rounded-xl border border-[#DFDCD4] bg-white px-3 py-2 text-center font-mono text-base font-black tracking-[0.25em] focus:border-pine-600 focus:outline-none"
+                      />
                       <button
+                        type="button"
+                        onClick={() => handleVerifyStartOtp(booking._id)}
+                        disabled={busyId === booking._id}
+                        className="flex-1 rounded-xl bg-pine-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-pine-700 disabled:opacity-60"
+                      >
+                        {busyId === booking._id ? 'Verifying PIN...' : 'Verify Start OTP & Begin Work'}
+                      </button>
+                    </div>
+                    {otpErrors[booking._id] && (
+                      <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
+                        {otpErrors[booking._id]}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* STEP 2B (OPTIONAL): UPLOAD BEFORE REPAIR PHOTO */}
+                {booking.status === 'ARRIVED' && !booking.beforePhotoUrl && (
+                  <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4">
+                    <h3 className="flex items-center gap-1.5 text-xs font-extrabold text-ink">
+                      <Camera className="h-4 w-4 text-indigo-600" />
+                      Optional Before-Work Condition Proof Photo
+                    </h3>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) =>
+                          setBeforeFiles((prev) => ({ ...prev, [booking._id]: e.target.files?.[0] }))
+                        }
+                        className="block flex-1 text-xs text-slate-600 file:mr-2 file:rounded-xl file:border-0 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-ink"
+                      />
+                      <button
+                        type="button"
                         onClick={() => handleUploadBeforePhoto(booking._id, false)}
                         disabled={busyId === booking._id || !beforeFiles[booking._id]}
-                        className="rounded-xl bg-ink px-4 py-2 text-xs font-bold text-white disabled:opacity-40"
+                        className="rounded-xl bg-ink px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40"
                       >
-                        Upload Selected Before Photo
-                      </button>
-                      <button
-                        onClick={() => handleUploadBeforePhoto(booking._id, true)}
-                        disabled={busyId === booking._id}
-                        className="rounded-xl bg-pine-600 px-4 py-2 text-xs font-bold text-white hover:bg-pine-700"
-                      >
-                        📸 Capture & Upload Test Before Photo
+                        Save Photo
                       </button>
                     </div>
                   </div>
@@ -753,52 +846,29 @@ export default function WorkerDashboard({
                     </div>
                     )}
 
-                    {/* Complete Job with After Photo + 4-Digit Secret Code */}
-                    <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4">
-                      <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-ink">
-                        <KeyRound className="h-4 w-4 text-pine-600" />
-                        Step 3: Upload After Photo & Enter Customer’s 4-Digit Secret Code
-                      </h3>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) =>
-                          setAfterFiles((prev) => ({ ...prev, [booking._id]: e.target.files?.[0] }))
-                        }
-                        className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-xl file:border-0 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-ink"
-                      />
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          maxLength={4}
-                          value={otpInputs[booking._id] || ''}
-                          onChange={(e) =>
-                            setOtpInputs((prev) => ({
-                              ...prev,
-                              [booking._id]: e.target.value.replace(/\D/g, ''),
-                            }))
-                          }
-                          placeholder="4-Digit Secret Code"
-                          className="w-44 rounded-xl border border-[#DFDCD4] bg-white px-3 py-2 text-center font-mono text-sm font-black tracking-[0.2em]"
-                        />
-                        <button
-                          onClick={() => handleCompleteWithOtp(booking._id, false)}
-                          disabled={
-                            busyId === booking._id ||
-                            booking.status === 'ADDON_PENDING' ||
-                            !afterFiles[booking._id]
-                          }
-                          className="rounded-xl bg-ink px-4 py-2 text-xs font-bold text-white disabled:opacity-40"
-                        >
-                          Complete with Selected Photo
-                        </button>
-                        <button
-                          onClick={() => handleCompleteWithOtp(booking._id, true)}
-                          disabled={busyId === booking._id || booking.status === 'ADDON_PENDING'}
-                          className="rounded-xl bg-pine-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-pine-700 disabled:opacity-50"
-                        >
-                          📸 Test Snapshot + Complete
-                        </button>
+                    {/* Finish Work & Open Company QR / Cash Payment Collection Panel */}
+                    <div className="space-y-3 rounded-2xl border-2 border-emerald-300 bg-emerald-50/70 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-emerald-950">
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                          Step 3: Finish Work &amp; Collect Payment (₹{booking.totalAmount})
+                        </h3>
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-800">
+                          OTP Verified
+                        </span>
                       </div>
+                      <p className="text-xs text-emerald-900">
+                        Once repair/service work is complete, open the settlement panel to display FixFlow&apos;s Company UPI QR Code or confirm Cash payment.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={busyId === booking._id || booking.status === 'ADDON_PENDING'}
+                        onClick={() => setPaymentModalBooking(booking)}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-pine-600 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-pine-700 disabled:opacity-50"
+                      >
+                        <QrCode className="h-4 w-4" />
+                        Finish Work &amp; Collect Payment (₹{booking.totalAmount})
+                      </button>
                     </div>
 
                     {/* OTP HOSTAGE OVERRIDE */}
@@ -939,7 +1009,12 @@ export default function WorkerDashboard({
                   </p>
                 </div>
                 <div className="text-right">
-                  <p className="font-extrabold text-pine-700">₹{b.totalAmount} Released</p>
+                  <p className="font-extrabold text-pine-700">₹{b.totalAmount} Settled</p>
+                  {b.paymentMethod && b.paymentMethod !== 'PENDING' && (
+                    <span className="inline-block rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                      {b.paymentMethod === 'ONLINE_QR' ? 'Online UPI QR' : 'Cash Collected'}
+                    </span>
+                  )}
                   {b.rating && (
                     <p className="text-amber-600">
                       ★ {b.rating}/5 {b.ratingQuarantined ? '(Quarantined)' : ''}
@@ -950,6 +1025,110 @@ export default function WorkerDashboard({
             ))}
           </div>
         </section>
+      )}
+
+      {/* PAYMENT COLLECTION MODAL / MOBILE BOTTOM SHEET (Company QR + Cash Option) */}
+      {paymentModalBooking && (
+        <div className="fixed inset-0 z-[130] flex items-end justify-center bg-black/60 backdrop-blur-sm md:items-center md:p-4">
+          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl md:rounded-3xl md:p-6">
+            <div className="flex items-start justify-between border-b border-[#EFECE5] pb-3.5">
+              <div>
+                <span className="inline-flex items-center gap-1 rounded-full bg-pine-50 px-2.5 py-0.5 text-[11px] font-extrabold text-pine-700">
+                  FixFlow Official Settlement
+                </span>
+                <h2 className="mt-1 text-lg font-black text-ink sm:text-xl">
+                  Collect Payment — ₹{paymentModalBooking.totalAmount}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Booking #{String(paymentModalBooking._id).slice(-8).toUpperCase()} •{' '}
+                  {paymentModalBooking.homeownerId?.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaymentModalBooking(null)}
+                className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-5 grid gap-4 md:grid-cols-2">
+              {/* Company UPI QR Option */}
+              <div className="flex flex-col items-center justify-between rounded-2xl border-2 border-pine-500/30 bg-pine-50/50 p-4 text-center">
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-pine-600 px-2.5 py-0.5 text-[10px] font-extrabold text-white">
+                    <QrCode className="h-3 w-3" /> FixFlow HomeCare UPI QR
+                  </span>
+                  <p className="text-xs font-bold text-ink">
+                    Customer scans with GPay / PhonePe / Paytm
+                  </p>
+                </div>
+
+                <div className="my-3 rounded-2xl bg-white p-3 shadow-sm ring-1 ring-black/5">
+                  <QRCodeSVG
+                    value={`upi://pay?pa=fixflow.homecare@upi&pn=FixFlow%20HomeCare&am=${paymentModalBooking.totalAmount}&cu=INR&tn=${paymentModalBooking._id}`}
+                    size={164}
+                    level="M"
+                    includeMargin={true}
+                  />
+                </div>
+
+                <div className="w-full space-y-2 text-xs">
+                  <p className="font-mono text-[11px] font-semibold text-slate-600">
+                    UPI: fixflow.homecare@upi • ₹{paymentModalBooking.totalAmount}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busyId === paymentModalBooking._id}
+                    onClick={() => handleCollectPayment(paymentModalBooking, 'ONLINE_QR')}
+                    className="w-full rounded-xl bg-pine-600 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-pine-700 disabled:opacity-60"
+                  >
+                    {busyId === paymentModalBooking._id
+                      ? 'Confirming...'
+                      : 'Confirm Online QR Payment Received'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Cash Payment Option */}
+              <div className="flex flex-col justify-between rounded-2xl border border-[#DFDCD4] bg-[#FAF9F6] p-4">
+                <div className="space-y-2">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-900">
+                    <Banknote className="h-3 w-3" /> Cash Payment
+                  </span>
+                  <h3 className="text-base font-extrabold text-ink">Pay via Cash at Doorstep</h3>
+                  <p className="text-xs leading-relaxed text-slate-600">
+                    If the homeowner paid <strong>₹{paymentModalBooking.totalAmount}</strong> in physical cash directly, click below to mark this booking Completed and issue a digital receipt to the customer&apos;s account.
+                  </p>
+                  <div className="rounded-xl border border-[#EAE7DF] bg-white p-3 text-xs space-y-1">
+                    <div className="flex justify-between text-slate-600">
+                      <span>Booking ID</span>
+                      <span className="font-mono font-bold text-ink">
+                        #{String(paymentModalBooking._id).slice(-8).toUpperCase()}
+                      </span>
+                    </div>
+                    <div className="flex justify-between font-extrabold text-ink">
+                      <span>Cash Due</span>
+                      <span>₹{paymentModalBooking.totalAmount}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busyId === paymentModalBooking._id}
+                  onClick={() => handleCollectPayment(paymentModalBooking, 'CASH')}
+                  className="mt-4 w-full rounded-xl bg-ink py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-60"
+                >
+                  {busyId === paymentModalBooking._id
+                    ? 'Confirming...'
+                    : 'Client Paid via Cash — Confirm Collection'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

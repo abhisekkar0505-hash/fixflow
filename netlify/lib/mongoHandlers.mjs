@@ -132,7 +132,7 @@ export async function handleMongoRoute({
     }
     if (
       role === 'technician' &&
-      !['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'].includes(tradeRole)
+      !['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CLEANING', 'CARPENTRY'].includes(tradeRole)
     ) {
       return json({ message: 'Please select a valid specialist trade for technician registration.' }, 400);
     }
@@ -541,7 +541,7 @@ export async function handleMongoRoute({
     if (!payload.customTitle || !payload.customDescription) {
       return json({ message: 'Please enter a problem title and detailed description.' }, 400);
     }
-    if (!['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'].includes(payload.tradeRole)) {
+    if (!['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CLEANING', 'CARPENTRY'].includes(payload.tradeRole)) {
       return json({ message: 'Please choose a valid repair trade category.' }, 400);
     }
 
@@ -901,6 +901,94 @@ export async function handleMongoRoute({
       booking.pendingAddOn = null;
       booking.status = booking.beforePhotoUrl ? 'IN_PROGRESS' : 'ARRIVED';
       await booking.save();
+      return json({ booking: await formatMongoBooking(booking._id, user) });
+    }
+
+    if (method === 'POST' && action === 'verify-otp') {
+      const booking = await Booking.findById(bookingId).select('+otpHash +otpPlainForOwner');
+      if (!booking) return json({ message: 'Booking not found' }, 404);
+      if (String(booking.technicianId) !== user._id.toString()) {
+        return json({ message: 'Not assigned to this booking.' }, 403);
+      }
+      if (!['ASSIGNED', 'ARRIVED'].includes(booking.status)) {
+        return json({ message: `Cannot verify Start OTP from status ${booking.status}.` }, 400);
+      }
+      if (booking.otpInvalidated || !booking.otpHash) {
+        return json({ message: 'This booking OTP has already been verified or invalidated.' }, 400);
+      }
+      const body = await req.json().catch(() => ({}));
+      const otp = String(body.otp || '').trim();
+      if (!/^\d{4}$/.test(otp)) {
+        return json({ message: 'Enter the valid 4-digit Start OTP from the customer.' }, 400);
+      }
+      if (booking.otpAttempts >= 3) {
+        return json({ message: 'Maximum OTP attempts (3) reached.' }, 429);
+      }
+      if (
+        booking.otpLastAttemptAt &&
+        Date.now() - new Date(booking.otpLastAttemptAt).getTime() < OTP_ATTEMPT_COOLDOWN_MS
+      ) {
+        return json(
+          { message: 'Too many rapid OTP verification attempts. Wait 3 seconds before retrying.' },
+          429
+        );
+      }
+      const isMatch = await bcrypt.compare(otp, booking.otpHash);
+      if (!isMatch) {
+        booking.otpAttempts += 1;
+        booking.otpLastAttemptAt = new Date();
+        await booking.save();
+        return json(
+          { message: `Incorrect 4-digit Start OTP (${Math.max(0, 3 - booking.otpAttempts)} attempts remaining).` },
+          400
+        );
+      }
+      booking.otpVerified = true;
+      booking.otpVerifiedAt = new Date();
+      booking.otpInvalidated = true;
+      booking.otpHash = null;
+      booking.otpPlainForOwner = null;
+      booking.status = 'IN_PROGRESS';
+      booking.timeline.push({ label: 'Customer 4-digit Start OTP verified — work is now In Progress' });
+      await booking.save();
+      return json({ booking: await formatMongoBooking(booking._id, user) });
+    }
+
+    if (method === 'POST' && action === 'collect-payment') {
+      const booking = await Booking.findById(bookingId);
+      if (!booking) return json({ message: 'Booking not found' }, 404);
+      if (String(booking.technicianId) !== user._id.toString()) {
+        return json({ message: 'Not assigned to this booking.' }, 403);
+      }
+      if (booking.status !== 'IN_PROGRESS') {
+        return json(
+          { message: `Finish Work & Collect Payment requires In Progress status (current: ${booking.status}).` },
+          400
+        );
+      }
+      const body = await req.json().catch(() => ({}));
+      const paymentMethod = String(body.paymentMethod || '').toUpperCase().trim();
+      if (!['ONLINE_QR', 'CASH'].includes(paymentMethod)) {
+        return json({ message: 'Payment method must be ONLINE_QR or CASH.' }, 400);
+      }
+      booking.status = 'COMPLETED';
+      booking.completedAt = new Date();
+      booking.paymentMethod = paymentMethod;
+      booking.paymentStatus = paymentMethod === 'ONLINE_QR' ? 'PAID_ONLINE_QR' : 'PAID_CASH';
+      booking.otpPlainForOwner = null;
+      booking.otpHash = null;
+      booking.otpInvalidated = true;
+      booking.liveLocationConsent = false;
+      booking.locationSharingActive = false;
+      booking.userLiveLocation = undefined;
+      booking.timeline.push({
+        label:
+          paymentMethod === 'ONLINE_QR'
+            ? `Work finished — ₹${booking.totalAmount} settled via FixFlow Company UPI QR`
+            : `Work finished — ₹${booking.totalAmount} collected via Cash Payment`,
+      });
+      await booking.save();
+      await User.findByIdAndUpdate(user._id, { $inc: { completedJobsCount: 1 } });
       return json({ booking: await formatMongoBooking(booking._id, user) });
     }
 

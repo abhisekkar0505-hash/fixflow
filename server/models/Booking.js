@@ -32,7 +32,7 @@ const bookingSchema = new mongoose.Schema(
     serviceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ServiceCatalog', default: null },
     tradeRole: {
       type: String,
-      enum: ['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'],
+      enum: ['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CLEANING', 'CARPENTRY'],
       required: true,
     },
     // Custom Problem fields
@@ -96,11 +96,25 @@ const bookingSchema = new mongoose.Schema(
     totalAmount: { type: Number, required: true },
     paymentStatus: {
       type: String,
-      enum: ['HELD_IN_ESCROW', 'RELEASED_TO_TECH', 'DISPUTE_FROZEN', 'REFUNDED'],
+      enum: [
+        'HELD_IN_ESCROW',
+        'RELEASED_TO_TECH',
+        'PAID_ONLINE_QR',
+        'PAID_CASH',
+        'DISPUTE_FROZEN',
+        'REFUNDED',
+      ],
       default: 'HELD_IN_ESCROW',
+    },
+    paymentMethod: {
+      type: String,
+      enum: ['PENDING', 'ONLINE_QR', 'CASH'],
+      default: 'PENDING',
     },
     otpHash: { type: String, default: null, select: false },
     otpPlainForOwner: { type: String, default: null, select: false },
+    otpVerified: { type: Boolean, default: false },
+    otpVerifiedAt: { type: Date, default: null },
     otpInvalidated: { type: Boolean, default: false },
     otpAttempts: { type: Number, default: 0 },
     otpLastAttemptAt: { type: Date, default: null },

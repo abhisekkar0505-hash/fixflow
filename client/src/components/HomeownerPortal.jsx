@@ -18,15 +18,17 @@ import {
   FileText,
   RotateCcw,
 } from 'lucide-react';
-import { apiRequest, API_BASE, TRADE_META, STATUS_META } from '../api/client';
+import { apiRequest, API_BASE, TRADE_META, STATUS_META, emitCrossTabSync } from '../api/client';
 import LiveMap from './LiveMap';
 import JobChat from './JobChat';
 import LocationSelectorBar from './LocationSelectorBar';
+import SwiggyStepTracker from './SwiggyStepTracker';
 
 function TradeIcon({ tradeRole, className = 'h-5 w-5' }) {
   if (tradeRole === 'PLUMBING') return <Wrench className={className} />;
   if (tradeRole === 'ELECTRICAL') return <Zap className={className} />;
   if (tradeRole === 'APPLIANCE_HVAC') return <Snowflake className={className} />;
+  if (tradeRole === 'CLEANING') return <Sparkles className={className} />;
   return <Hammer className={className} />;
 }
 
@@ -117,6 +119,7 @@ export default function HomeownerPortal({
         body: { approve },
       });
       await onBookingsRefresh();
+      emitCrossTabSync('BOOKING_SYNC', { bookingId });
       notify(approve ? 'Spare part approved & added to escrow.' : 'Spare part request declined.');
     } catch (err) {
       notify(err.message, 'error');
@@ -130,6 +133,7 @@ export default function HomeownerPortal({
     try {
       await apiRequest(`/api/bookings/${bookingId}/cancel`, { method: 'PATCH' });
       await onBookingsRefresh();
+      emitCrossTabSync('BOOKING_SYNC', { bookingId });
       notify('Booking cancelled, escrow refunded, and live GPS/OTP deactivated.');
     } catch (err) {
       notify(err.message, 'error');
@@ -147,6 +151,7 @@ export default function HomeownerPortal({
           body: { active: false },
         });
         await onBookingsRefresh();
+        emitCrossTabSync('BOOKING_SYNC', { bookingId: booking._id });
         notify('Live location sharing stopped. Your live GPS is no longer shared with the worker.');
       } catch (err) {
         notify(err.message, 'error');
@@ -174,6 +179,7 @@ export default function HomeownerPortal({
             },
           });
           await onBookingsRefresh();
+          emitCrossTabSync('BOOKING_SYNC', { bookingId: booking._id });
           notify('Explicit consent recorded — live location sharing is now ACTIVE for your assigned worker.');
         } catch (err) {
           notify(err.message, 'error');
@@ -428,6 +434,8 @@ export default function HomeownerPortal({
                         </div>
                       </div>
 
+                      <SwiggyStepTracker booking={booking} />
+
                       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-dashed border-pine-500/40 bg-pine-50 p-4">
                         <div className="flex items-center gap-3">
                           <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-pine-600 text-white">
@@ -435,15 +443,17 @@ export default function HomeownerPortal({
                           </div>
                           <div>
                             <p className="text-xs font-extrabold uppercase tracking-wider text-pine-700">
-                              Your 4-Digit Secret Code
+                              Your Unique 4-Digit Start OTP
                             </p>
                             <p className="text-xs text-slate-600">
-                              Share this code ONLY after inspecting the finished repair.
+                              {booking.otpPlainForOwner
+                                ? 'Share this Start PIN verbally when the technician arrives to begin work.'
+                                : 'Start OTP verified — work is currently in progress.'}
                             </p>
                           </div>
                         </div>
                         <div className="rounded-2xl bg-white px-5 py-2 font-mono text-3xl font-black tracking-[0.28em] text-ink shadow-sm ring-1 ring-pine-500/20">
-                          {booking.otpPlainForOwner || 'Invalidated'}
+                          {booking.otpPlainForOwner || 'VERIFIED'}
                         </div>
                       </div>
 
@@ -628,18 +638,19 @@ export default function HomeownerPortal({
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-xl font-extrabold text-ink">All Standardized Fixed-Price Services (8)</h2>
+            <h2 className="text-xl font-extrabold text-ink">All Standardized Fixed-Price Services ({services.length})</h2>
             <p className="text-xs text-slate-500">
-              Select one of the 4 verified trades — each worker strictly performs their own trade only.
+              Select one of the 5 verified departments — each technician strictly performs their own trade only.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
             {[
-              { id: 'ALL', label: 'All Trades' },
-              { id: 'PLUMBING', label: '🔧 Plumber' },
-              { id: 'ELECTRICAL', label: '⚡ Electrician' },
-              { id: 'APPLIANCE_HVAC', label: '❄️ AC & Appliance' },
-              { id: 'CARPENTRY', label: '🪚 Carpenter' },
+              { id: 'ALL', label: 'All Departments' },
+              { id: 'PLUMBING', label: '🔧 Plumbing' },
+              { id: 'ELECTRICAL', label: '⚡ Electrical' },
+              { id: 'APPLIANCE_HVAC', label: '❄️ Appliances' },
+              { id: 'CLEANING', label: '✨ Deep Cleaning' },
+              { id: 'CARPENTRY', label: '🪚 Carpentry' },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -804,6 +815,11 @@ export default function HomeownerPortal({
                       <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
                         {b.status}
                       </span>
+                      {b.paymentMethod && b.paymentMethod !== 'PENDING' && (
+                        <span className="rounded-full bg-pine-50 px-2.5 py-0.5 text-[10px] font-bold text-pine-700 border border-pine-200">
+                          {b.paymentMethod === 'ONLINE_QR' ? 'Paid via Online UPI QR' : 'Paid via Cash'}
+                        </span>
+                      )}
                       {b.ratingQuarantined && (
                         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
                           Dispute Rating Quarantined

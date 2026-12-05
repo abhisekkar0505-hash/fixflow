@@ -12,7 +12,7 @@ import {
   ShieldAlert,
   CheckCircle2,
 } from 'lucide-react';
-import { apiRequest, JAIPUR_NEIGHBORHOODS } from '../api/client';
+import { apiRequest, JAIPUR_NEIGHBORHOODS, emitCrossTabSync } from '../api/client';
 
 const BOOKING_AREA_OPTIONS = [
   ...JAIPUR_NEIGHBORHOODS,
@@ -191,6 +191,7 @@ export default function BookingScopeModal({
           ? `Booking sent to your chosen nearby worker! ₹${finalTotal} held safely in escrow.`
           : `Booking confirmed! ₹${finalTotal} held safely in escrow. Alerted ${res.matchedTechniciansCount} nearby worker(s).`
       );
+      emitCrossTabSync('BOOKING_CREATED', res.booking);
       onBooked?.(res.booking);
       onClose();
     } catch (err) {

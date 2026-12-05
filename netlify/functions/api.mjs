@@ -54,6 +54,11 @@ const EXTRA_WORK_CATALOG = {
     { name: 'Extra Drawer Track Lubrication & Alignment', price: 170 },
     { name: 'Door Stopper / Tower Bolt Tightening', price: 120 },
   ],
+  CLEANING: [
+    { name: 'Fridge Interior Antibacterial Scrub', price: 180 },
+    { name: 'Balcony Glass & Railing Wash', price: 220 },
+    { name: 'Ceiling Fan & Exhaust Blade Degreasing', price: 140 },
+  ],
 };
 
 function resolveExtraWorkItems(tradeRole, rawItems) {
@@ -124,6 +129,20 @@ const TRADE_RULES = [
     willNotDo: [
       'Build brand-new furniture from scratch',
       'Cut, bevel, or install glass',
+    ],
+  },
+  {
+    tradeRole: 'CLEANING',
+    label: 'Deep Home Cleaning',
+    tagline: 'Kitchen grease, bathroom descaling & sanitization',
+    willDo: [
+      'Degrease kitchen exhaust, tiles & countertops',
+      'Steam-sanitize bathroom fixtures & grout',
+      'Deep vacuum sofas, mattresses & balcony tracks',
+    ],
+    willNotDo: [
+      'Paint walls or polish wooden furniture',
+      'Handle biomedical or construction rubble waste',
     ],
   },
 ];
@@ -337,6 +356,56 @@ const SERVICES_TEMPLATE = [
       { name: 'Stainless Wardrobe Handle Set (2 pcs)', price: 240 },
     ],
   },
+  {
+    title: 'Kitchen Grease & Chimney Deep Clean',
+    tradeRole: 'CLEANING',
+    fixedPrice: 599,
+    estimatedMins: 75,
+    imageTag: 'cleaning-kitchen',
+    description:
+      'Commercial food-safe degreaser scrub for kitchen backsplash tiles, gas hob, chimney baffle filters, and sink granite.',
+    includedTasks: [
+      'Soak & degrease removable chimney baffle filters & hood exterior',
+      'Scrub oil-stained backsplash tiles, loft ledges & exhaust fan',
+      'Sanitize sink basin, granite counter & cabinet fronts',
+      'Dry wipe stainless steel surfaces streak-free',
+    ],
+    excludedTasks: [
+      'Will NOT dismantle concealed electric chimney PCB wiring',
+      'Will NOT repaint walls or polish raw wood shutters',
+      'Will NOT haul away heavy construction debris',
+    ],
+    allowedAddOns: [
+      { name: 'Microwave & Oven Interior Steam Clean', price: 220 },
+      { name: 'Fridge Interior Antibacterial Scrub', price: 180 },
+      { name: 'Utility Balcony Floor Pressure Wash', price: 260 },
+    ],
+  },
+  {
+    title: 'Bathroom Descaling & Deep Sanitization',
+    tradeRole: 'CLEANING',
+    fixedPrice: 499,
+    estimatedMins: 60,
+    imageTag: 'cleaning-bath',
+    description:
+      'Remove stubborn hard-water lime scale from glass partitions, chrome mixers, wall tiles, WC bowl, and exhaust louvers.',
+    includedTasks: [
+      'Descale hard-water stains from tiles, taps & showerheads',
+      'Acid-free grouting scrub & mirror/glass partition polish',
+      'High-temp steam sanitization of WC commode & washbasin',
+      'Deodorize & rinse floor traps cleanly',
+    ],
+    excludedTasks: [
+      'Will NOT re-grout cracked floor tiles or waterproof walls',
+      'Will NOT clear deep main-line sewer blockages',
+      'Will NOT service electric geyser heating elements',
+    ],
+    allowedAddOns: [
+      { name: 'Additional Bathroom Full Deep Clean', price: 399 },
+      { name: 'Hard-Water Showerhead Lime Treatment', price: 150 },
+      { name: 'Mirror & Glass Coating Polish', price: 180 },
+    ],
+  },
 ];
 
 function newId() {
@@ -483,6 +552,26 @@ async function buildSeedState() {
     createdAt: now,
   };
 
+  const cleaningTech = {
+    _id: newId(),
+    name: 'Deep Cleaning Specialist',
+    email: 'cleaning@fixflow.in',
+    password: passwordHash,
+    phone: '+91 98290 11005',
+    role: 'technician',
+    tradeRole: 'CLEANING',
+    isVerified: true,
+    isOnline: true,
+    ratingAverage: 4.9,
+    ratingCount: 31,
+    completedJobsCount: 31,
+    subscriptionPlan: 'none',
+    addressLabel: 'C-Scheme, Ashok Marg, Jaipur',
+    kycDocumentNote: 'Verified Hygiene & Steam Clean Crew #RJ-CL-308',
+    location: { type: 'Point', coordinates: [75.7873, 26.9124] },
+    createdAt: now,
+  };
+
   const carpenter = {
     _id: newId(),
     name: 'Carpenter',
@@ -586,7 +675,7 @@ async function buildSeedState() {
   };
 
   return {
-    users: [admin, homeownerPro, homeownerStd, plumber, electrician, applianceTech, carpenter],
+    users: [admin, homeownerPro, homeownerStd, plumber, electrician, applianceTech, cleaningTech, carpenter],
     services,
     bookings: [sampleBooking],
   };
@@ -862,7 +951,7 @@ export default async (req) => {
       }
       if (
         role === 'technician' &&
-        !['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'].includes(tradeRole)
+        !['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CLEANING', 'CARPENTRY'].includes(tradeRole)
       ) {
         return json({ message: 'Please select a valid specialist trade for technician registration.' }, 400);
       }
@@ -1106,7 +1195,7 @@ export default async (req) => {
           400
         );
       }
-      if (!['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'].includes(tradeRole)) {
+      if (!['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CLEANING', 'CARPENTRY'].includes(tradeRole)) {
         return json({ message: 'Please choose a valid trade category for your custom problem.' }, 400);
       }
       if (!customTitle || customDescription.length < 10) {
@@ -1798,6 +1887,125 @@ export default async (req) => {
           }
           booking.pendingAddOn = null;
           booking.status = booking.beforePhotoUrl ? 'IN_PROGRESS' : 'ARRIVED';
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking });
+      }
+
+      // VERIFY START OTP (Worker enters customer's 4-digit Start OTP -> moves job to IN_PROGRESS)
+      if (method === 'POST' && action === 'verify-otp') {
+        const body = await req.json().catch(() => ({}));
+        const otp = String(body.otp || '').trim();
+        if (!/^\d{4}$/.test(otp)) {
+          return json({ message: 'Enter the valid 4-digit Start OTP from the customer.' }, 400);
+        }
+        const { db: previewDb } = await getDb();
+        const previewBooking = previewDb.bookings.find((b) => b._id === bookingId);
+        if (!previewBooking) return json({ message: 'Booking not found' }, 404);
+        if (previewBooking.otpInvalidated || !previewBooking.otpHash) {
+          return json({ message: 'This booking OTP has already been verified or invalidated.' }, 400);
+        }
+        if (previewBooking.otpAttempts >= 3) {
+          return json({ message: 'Maximum OTP attempts (3) reached.' }, 429);
+        }
+        if (
+          previewBooking.otpLastAttemptAt &&
+          Date.now() - new Date(previewBooking.otpLastAttemptAt).getTime() < OTP_ATTEMPT_COOLDOWN_MS
+        ) {
+          return json(
+            { message: 'Too many rapid OTP verification attempts. Wait 3 seconds before retrying.' },
+            429
+          );
+        }
+        const isMatch = await bcrypt.compare(otp, previewBooking.otpHash);
+
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.technicianId !== user._id) {
+            return { abort: true, status: 403, message: 'Not assigned to this booking.' };
+          }
+          if (!['ASSIGNED', 'ARRIVED'].includes(booking.status)) {
+            return { abort: true, status: 400, message: `Cannot verify Start OTP from status ${booking.status}.` };
+          }
+          if (booking.otpInvalidated || !booking.otpHash) {
+            return { abort: true, status: 400, message: 'This booking OTP has already been verified or invalidated.' };
+          }
+          if (!isMatch) {
+            booking.otpAttempts += 1;
+            booking.otpLastAttemptAt = new Date().toISOString();
+            return {
+              abort: false,
+              wrongOtp: true,
+              remaining: Math.max(0, 3 - booking.otpAttempts),
+            };
+          }
+          booking.otpVerified = true;
+          booking.otpVerifiedAt = new Date().toISOString();
+          booking.otpInvalidated = true;
+          booking.otpHash = null;
+          booking.otpPlainForOwner = null;
+          booking.status = 'IN_PROGRESS';
+          booking.timeline.push({
+            label: 'Customer 4-digit Start OTP verified — work is now In Progress',
+            at: booking.otpVerifiedAt,
+          });
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        if (res.wrongOtp) {
+          return json(
+            { message: `Incorrect 4-digit Start OTP (${res.remaining} attempts remaining).` },
+            400
+          );
+        }
+        return json({ booking: res.booking });
+      }
+
+      // COLLECT PAYMENT (ONLINE_QR or CASH -> marks job COMPLETED + syncs digital receipt)
+      if (method === 'POST' && action === 'collect-payment') {
+        const body = await req.json().catch(() => ({}));
+        const paymentMethod = String(body.paymentMethod || '').toUpperCase().trim();
+        if (!['ONLINE_QR', 'CASH'].includes(paymentMethod)) {
+          return json({ message: 'Payment method must be ONLINE_QR or CASH.' }, 400);
+        }
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.technicianId !== user._id) {
+            return { abort: true, status: 403, message: 'Not assigned to this booking.' };
+          }
+          if (booking.status !== 'IN_PROGRESS') {
+            return {
+              abort: true,
+              status: 400,
+              message: `Finish Work & Collect Payment requires In Progress status (current: ${booking.status}).`,
+            };
+          }
+          const completedAt = new Date().toISOString();
+          booking.status = 'COMPLETED';
+          booking.completedAt = completedAt;
+          booking.paymentMethod = paymentMethod;
+          booking.paymentStatus = paymentMethod === 'ONLINE_QR' ? 'PAID_ONLINE_QR' : 'PAID_CASH';
+          booking.otpPlainForOwner = null;
+          booking.otpHash = null;
+          booking.otpInvalidated = true;
+          booking.liveLocationConsent = false;
+          booking.locationSharingActive = false;
+          booking.userLiveLocation = null;
+          booking.timeline.push({
+            label:
+              paymentMethod === 'ONLINE_QR'
+                ? `Work finished — ₹${booking.totalAmount} settled via FixFlow Company UPI QR`
+                : `Work finished — ₹${booking.totalAmount} collected via Cash Payment`,
+            at: completedAt,
+          });
+          user.completedJobsCount = (user.completedJobsCount || 0) + 1;
           return { booking: populateBooking(booking, db, user) };
         });
         if (res.abort) return json({ message: res.message }, res.status);

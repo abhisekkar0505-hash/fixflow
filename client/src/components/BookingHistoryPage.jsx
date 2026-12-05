@@ -204,20 +204,24 @@ export default function BookingHistoryPage({
 
                   <div className="flex flex-col items-end gap-2">
                     <div className="text-right">
-                      <p className="text-xl font-extrabold text-ink">₹{b.totalAmount}</p>
+                      <span className="text-xl font-extrabold text-ink">₹{b.totalAmount}</span>
                       <p className="text-[11px] font-semibold text-slate-500">
-                        {b.paymentStatus === 'RELEASED_TO_TECH'
+                        {b.paymentStatus === 'PAID_ONLINE_QR'
+                          ? 'Paid via FixFlow Company QR'
+                          : b.paymentStatus === 'PAID_CASH'
+                          ? 'Paid via Cash Collection'
+                          : b.paymentStatus === 'RELEASED_TO_TECH'
                           ? 'Paid to Worker'
                           : b.paymentStatus === 'REFUNDED'
                           ? 'Escrow Refunded'
-                          : 'Held Safely in Escrow'}
+                          : 'Upfront Escrow Lock'}
                       </p>
                     </div>
 
                     {isActive && b.otpPlainForOwner ? (
                       <div className="inline-flex items-center gap-2 rounded-xl border border-pine-200 bg-pine-50 px-3 py-1.5">
                         <KeyRound className="h-3.5 w-3.5 text-pine-700" />
-                        <span className="text-[11px] font-bold text-pine-900">Your Secret OTP:</span>
+                        <span className="text-[11px] font-bold text-pine-900">Your Start OTP:</span>
                         <span className="font-mono text-sm font-black tracking-widest text-pine-800">
                           {b.otpPlainForOwner}
                         </span>

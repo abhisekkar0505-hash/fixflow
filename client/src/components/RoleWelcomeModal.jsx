@@ -180,6 +180,7 @@ export default function RoleWelcomeModal({
                   <option value="plumber@fixflow.in">🔧 Plumber (Verified)</option>
                   <option value="electrician@fixflow.in">⚡ Electrician (Verified)</option>
                   <option value="appliance@fixflow.in">❄️ AC & Appliance Repairer (Verified)</option>
+                  <option value="cleaning@fixflow.in">✨ Deep Cleaning Specialist (Verified)</option>
                   <option value="carpenter@fixflow.in">🪚 Carpenter (Pending KYC Demo)</option>
                 </select>
               </div>

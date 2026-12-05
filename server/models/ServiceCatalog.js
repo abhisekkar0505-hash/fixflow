@@ -13,7 +13,7 @@ const serviceCatalogSchema = new mongoose.Schema(
     title: { type: String, required: true, trim: true },
     tradeRole: {
       type: String,
-      enum: ['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'],
+      enum: ['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CLEANING', 'CARPENTRY'],
       required: true,
     },
     fixedPrice: { type: Number, required: true, min: 0 },

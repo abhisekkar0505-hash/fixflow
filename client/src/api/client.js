@@ -1,4 +1,5 @@
 const TOKEN_KEY = 'fixflow_jwt_token';
+const SYNC_STORAGE_KEY = 'fixflow_cross_tab_sync';
 export const API_BASE = '';
 
 export function getStoredToken() {
@@ -11,6 +12,55 @@ export function setStoredToken(token) {
   } else {
     localStorage.removeItem(TOKEN_KEY);
   }
+}
+
+export function emitCrossTabSync(type = 'BOOKING_SYNC', payload = {}) {
+  const envelope = {
+    type,
+    payload,
+    ts: Date.now(),
+    nonce: Math.random().toString(36).slice(2),
+  };
+  try {
+    localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify(envelope));
+  } catch {
+    // ignore storage quota errors
+  }
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('fixflow_sync');
+      ch.postMessage(envelope);
+      ch.close();
+    }
+  } catch {
+    // ignore unsupported BroadcastChannel
+  }
+}
+
+export function subscribeCrossTabSync(onSync) {
+  const handleStorage = (e) => {
+    if (e.key === SYNC_STORAGE_KEY && e.newValue) {
+      try {
+        onSync(JSON.parse(e.newValue));
+      } catch {
+        // ignore parse error
+      }
+    }
+  };
+  window.addEventListener('storage', handleStorage);
+
+  let ch = null;
+  if (typeof BroadcastChannel !== 'undefined') {
+    ch = new BroadcastChannel('fixflow_sync');
+    ch.onmessage = (e) => {
+      if (e?.data) onSync(e.data);
+    };
+  }
+
+  return () => {
+    window.removeEventListener('storage', handleStorage);
+    if (ch) ch.close();
+  };
 }
 
 export async function apiRequest(path, { method = 'GET', body, isFormData = false } = {}) {
@@ -39,12 +89,81 @@ export async function apiRequest(path, { method = 'GET', body, isFormData = fals
   return data;
 }
 
+export function haversineMetersClient(coordsA, coordsB) {
+  if (!Array.isArray(coordsA) || !Array.isArray(coordsB) || coordsA.length < 2 || coordsB.length < 2) {
+    return null;
+  }
+  const [lng1, lat1] = coordsA;
+  const [lng2, lat2] = coordsB;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+export function estimateEtaMins(distanceMeters) {
+  if (!Number.isFinite(distanceMeters)) return 25;
+  return Math.max(8, Math.round(distanceMeters / 380) + 6);
+}
+
 export const JAIPUR_NEIGHBORHOODS = [
   { label: 'B-42, Malviya Nagar, Jaipur', lat: 26.8549, lng: 75.824 },
   { label: '18, Vaishali Nagar, Jaipur', lat: 26.9114, lng: 75.7441 },
   { label: 'C-Scheme, Ashok Marg, Jaipur', lat: 26.9124, lng: 75.7873 },
   { label: 'Bapu Nagar, Tonk Road, Jaipur', lat: 26.885, lng: 75.798 },
   { label: 'Mansarovar Sector 5, Jaipur', lat: 26.8518, lng: 75.7689 },
+];
+
+export const DEPARTMENTS_CATALOG = [
+  {
+    slug: 'plumbing',
+    path: '/departments/plumbing',
+    tradeRole: 'PLUMBING',
+    name: 'Plumbing & Pipe Repairs',
+    shortName: 'Plumbing',
+    tagline: 'Leaking taps, flush tanks, mixer cartridges & drain traps',
+    accent: 'from-sky-500/15 to-teal-500/10',
+  },
+  {
+    slug: 'electrical',
+    path: '/departments/electrical',
+    tradeRole: 'ELECTRICAL',
+    name: 'Electrical & Wiring',
+    shortName: 'Electrical',
+    tagline: 'Switches, power sockets, MCB breakers, ceiling fans & LEDs',
+    accent: 'from-amber-500/15 to-orange-500/10',
+  },
+  {
+    slug: 'appliances',
+    path: '/departments/appliances',
+    tradeRole: 'APPLIANCE_HVAC',
+    name: 'AC & Home Appliances',
+    shortName: 'Appliances',
+    tagline: 'AC foam jet clean, gas refill, washing machine & RO service',
+    accent: 'from-emerald-500/15 to-cyan-500/10',
+  },
+  {
+    slug: 'cleaning',
+    path: '/departments/cleaning',
+    tradeRole: 'CLEANING',
+    name: 'Deep Home Cleaning',
+    shortName: 'Cleaning',
+    tagline: 'Kitchen chimney degreasing, bathroom descaling & steam sanitization',
+    accent: 'from-teal-500/15 to-lime-500/10',
+  },
+  {
+    slug: 'carpentry',
+    path: '/departments/carpentry',
+    tradeRole: 'CARPENTRY',
+    name: 'Carpentry & Hardware',
+    shortName: 'Carpentry',
+    tagline: 'Door locks, hydraulic cabinet hinges, drawers & curtain rods',
+    accent: 'from-orange-500/15 to-amber-500/10',
+  },
 ];
 
 export const TRADE_META = {
@@ -66,6 +185,12 @@ export const TRADE_META = {
     badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
     accentBg: 'from-emerald-500/15 to-cyan-500/10',
   },
+  CLEANING: {
+    label: 'Deep Cleaning',
+    short: 'Cleaning',
+    badgeClass: 'bg-teal-50 text-teal-800 border-teal-200',
+    accentBg: 'from-teal-500/15 to-lime-500/10',
+  },
   CARPENTRY: {
     label: 'Carpenter',
     short: 'Carpentry',
@@ -75,13 +200,13 @@ export const TRADE_META = {
 };
 
 export const STATUS_META = {
-  REQUESTED: { label: 'Searching Nearby Workers', color: 'bg-amber-100 text-amber-900 border-amber-200' },
-  ASSIGNED: { label: 'Worker En Route', color: 'bg-sky-100 text-sky-900 border-sky-200' },
-  ARRIVED: { label: 'Worker at Doorstep', color: 'bg-indigo-100 text-indigo-900 border-indigo-200' },
-  IN_PROGRESS: { label: 'Repair In Progress', color: 'bg-pine-100 text-pine-700 border-pine-500/30' },
-  ADDON_PENDING: { label: 'Spare Part Approval Needed', color: 'bg-orange-100 text-orange-900 border-orange-300' },
+  REQUESTED: { label: 'Booking Confirmed • Matching Worker', color: 'bg-amber-100 text-amber-900 border-amber-200' },
+  ASSIGNED: { label: 'Worker Assigned', color: 'bg-sky-100 text-sky-900 border-sky-200' },
+  ARRIVED: { label: 'On the Way / At Doorstep', color: 'bg-indigo-100 text-indigo-900 border-indigo-200' },
+  IN_PROGRESS: { label: 'In Progress (OTP Verified)', color: 'bg-pine-100 text-pine-700 border-pine-500/30' },
+  ADDON_PENDING: { label: 'Extra Work Approval Needed', color: 'bg-orange-100 text-orange-900 border-orange-300' },
   OTP_DISPUTE_HOLD: { label: 'Dispute Frozen — Manager Audit', color: 'bg-rose-100 text-rose-900 border-rose-300' },
-  COMPLETED: { label: 'Completed & Paid', color: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
+  COMPLETED: { label: 'Completed & Settled', color: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
   CANCELLED: { label: 'Cancelled', color: 'bg-slate-100 text-slate-700 border-slate-200' },
 };
 

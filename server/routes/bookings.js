@@ -410,7 +410,7 @@ router.post(
       if (!customTitle || !customDescription) {
         return res.status(400).json({ message: 'Please enter a problem title and detailed description.' });
       }
-      if (!['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CARPENTRY'].includes(tradeRole)) {
+      if (!['PLUMBING', 'ELECTRICAL', 'APPLIANCE_HVAC', 'CLEANING', 'CARPENTRY'].includes(tradeRole)) {
         return res.status(400).json({ message: 'Please choose a valid repair trade category.' });
       }
 
@@ -927,6 +927,119 @@ router.patch('/:id/addon-respond', authenticate, requireRole('homeowner'), async
   } catch (err) {
     console.error('[AddOn Respond Error]', err);
     return res.status(500).json({ message: 'Failed to respond to spare part request' });
+  }
+});
+
+// POST /api/bookings/:id/verify-otp — Worker enters Customer's 4-digit Start OTP to begin In Progress
+router.post('/:id/verify-otp', authenticate, requireRole('technician'), async (req, res) => {
+  try {
+    const booking = await Booking.findById(req.params.id).select('+otpHash +otpPlainForOwner');
+    if (!booking) return res.status(404).json({ message: 'Booking not found' });
+    if (String(booking.technicianId) !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Not assigned to this booking.' });
+    }
+    if (!['ASSIGNED', 'ARRIVED'].includes(booking.status)) {
+      return res.status(400).json({
+        message: `Cannot verify Start OTP from status ${booking.status}.`,
+      });
+    }
+    if (booking.otpInvalidated || !booking.otpHash) {
+      return res.status(400).json({ message: 'This booking OTP has already been verified or invalidated.' });
+    }
+
+    const otp = String(req.body?.otp || '').trim();
+    if (!/^\d{4}$/.test(otp)) {
+      return res.status(400).json({ message: 'Enter the valid 4-digit Start OTP from the customer.' });
+    }
+    if (booking.otpAttempts >= 3) {
+      return res.status(429).json({
+        message: 'Maximum OTP attempts (3) reached. Contact FixFlow support to unlock.',
+      });
+    }
+    if (
+      booking.otpLastAttemptAt &&
+      Date.now() - new Date(booking.otpLastAttemptAt).getTime() < OTP_ATTEMPT_COOLDOWN_MS
+    ) {
+      return res.status(429).json({
+        message: 'Too many rapid OTP verification attempts. Wait 3 seconds before retrying.',
+      });
+    }
+
+    const isMatch = await bcrypt.compare(otp, booking.otpHash);
+    if (!isMatch) {
+      booking.otpAttempts += 1;
+      booking.otpLastAttemptAt = new Date();
+      await booking.save();
+      return res.status(400).json({
+        message: `Incorrect 4-digit Start OTP (${Math.max(0, 3 - booking.otpAttempts)} attempts remaining).`,
+      });
+    }
+
+    booking.otpVerified = true;
+    booking.otpVerifiedAt = new Date();
+    booking.otpInvalidated = true;
+    booking.otpHash = null;
+    booking.otpPlainForOwner = null;
+    booking.status = 'IN_PROGRESS';
+    booking.timeline.push({ label: 'Customer 4-digit Start OTP verified — work is now In Progress' });
+    await booking.save();
+
+    const io = req.app.get('io');
+    await emitBookingUpdate(io, booking._id);
+    const formatted = await formatBookingForViewer(booking._id, req.user);
+    return res.json({ booking: formatted });
+  } catch (err) {
+    console.error('[Verify Start OTP Error]', err);
+    return res.status(500).json({ message: 'Failed to verify Start OTP' });
+  }
+});
+
+// POST /api/bookings/:id/collect-payment — Worker settles completed job via FixFlow QR or Cash
+router.post('/:id/collect-payment', authenticate, requireRole('technician'), async (req, res) => {
+  try {
+    const booking = await Booking.findById(req.params.id);
+    if (!booking) return res.status(404).json({ message: 'Booking not found' });
+    if (String(booking.technicianId) !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Not assigned to this booking.' });
+    }
+    if (booking.status !== 'IN_PROGRESS') {
+      return res.status(400).json({
+        message: `Finish Work & Collect Payment is only available while work is In Progress (current: ${booking.status}).`,
+      });
+    }
+
+    const paymentMethod = String(req.body?.paymentMethod || '').toUpperCase().trim();
+    if (!['ONLINE_QR', 'CASH'].includes(paymentMethod)) {
+      return res.status(400).json({ message: 'Payment method must be ONLINE_QR or CASH.' });
+    }
+
+    booking.status = 'COMPLETED';
+    booking.completedAt = new Date();
+    booking.paymentMethod = paymentMethod;
+    booking.paymentStatus = paymentMethod === 'ONLINE_QR' ? 'PAID_ONLINE_QR' : 'PAID_CASH';
+    booking.otpPlainForOwner = null;
+    booking.otpHash = null;
+    booking.otpInvalidated = true;
+    booking.liveLocationConsent = false;
+    booking.locationSharingActive = false;
+    booking.userLiveLocation = undefined;
+    booking.timeline.push({
+      label:
+        paymentMethod === 'ONLINE_QR'
+          ? `Work finished — ₹${booking.totalAmount} settled via FixFlow Company UPI QR`
+          : `Work finished — ₹${booking.totalAmount} collected via Cash Payment`,
+    });
+    await booking.save();
+
+    await User.findByIdAndUpdate(req.user._id, { $inc: { completedJobsCount: 1 } });
+
+    const io = req.app.get('io');
+    await emitBookingUpdate(io, booking._id);
+    const formatted = await formatBookingForViewer(booking._id, req.user);
+    return res.json({ booking: formatted });
+  } catch (err) {
+    console.error('[Collect Payment Error]', err);
+    return res.status(500).json({ message: 'Failed to record payment collection' });
   }
 });
 

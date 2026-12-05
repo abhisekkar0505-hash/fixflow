@@ -32,6 +32,13 @@ const TRADE_RULES = [
     willDo: ['Fix main door locks & mortise latches', 'Realign cabinet hydraulic hinges', 'Repair jammed drawer tracks', 'Mount curtain rods cleanly'],
     willNotDo: ['Build brand-new furniture from scratch', 'Cut, bevel, or install glass'],
   },
+  {
+    tradeRole: 'CLEANING',
+    label: 'Deep Home Cleaning',
+    tagline: 'Kitchen grease, bathroom descaling & sanitization',
+    willDo: ['Degrease kitchen exhaust, tiles & countertops', 'Steam-sanitize bathroom fixtures & grout', 'Deep vacuum sofas, mattresses & balcony tracks'],
+    willNotDo: ['Paint walls or polish wooden furniture', 'Handle biomedical or construction rubble waste'],
+  },
 ];
 
 // Configurable Extra Work Catalog (per trade) for "Additional Work" during booking
@@ -55,6 +62,11 @@ const EXTRA_WORK_CATALOG = {
     { name: 'Extra Cabinet Hinge Adjustment', price: 150 },
     { name: 'Extra Drawer Track Lubrication & Alignment', price: 170 },
     { name: 'Door Stopper / Tower Bolt Tightening', price: 120 },
+  ],
+  CLEANING: [
+    { name: 'Fridge Interior Antibacterial Scrub', price: 180 },
+    { name: 'Balcony Glass & Railing Wash', price: 220 },
+    { name: 'Ceiling Fan & Exhaust Blade Degreasing', price: 140 },
   ],
 };
 

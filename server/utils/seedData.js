@@ -221,6 +221,58 @@ const SERVICES_SEED = [
       { name: 'Stainless Wardrobe Handle Set (2 pcs)', price: 240 },
     ],
   },
+
+  // 5. DEEP HOME CLEANING
+  {
+    title: 'Kitchen Grease & Chimney Deep Clean',
+    tradeRole: 'CLEANING',
+    fixedPrice: 599,
+    estimatedMins: 75,
+    imageTag: 'cleaning-kitchen',
+    description:
+      'Commercial food-safe degreaser scrub for kitchen backsplash tiles, gas hob, chimney baffle filters, and sink granite.',
+    includedTasks: [
+      'Soak & degrease removable chimney baffle filters & hood exterior',
+      'Scrub oil-stained backsplash tiles, loft ledges & exhaust fan',
+      'Sanitize sink basin, granite counter & cabinet fronts',
+      'Dry wipe stainless steel surfaces streak-free',
+    ],
+    excludedTasks: [
+      'Will NOT dismantle concealed electric chimney PCB wiring',
+      'Will NOT repaint walls or polish raw wood shutters',
+      'Will NOT haul away heavy construction debris',
+    ],
+    allowedAddOns: [
+      { name: 'Microwave & Oven Interior Steam Clean', price: 220 },
+      { name: 'Fridge Interior Antibacterial Scrub', price: 180 },
+      { name: 'Utility Balcony Floor Pressure Wash', price: 260 },
+    ],
+  },
+  {
+    title: 'Bathroom Descaling & Deep Sanitization',
+    tradeRole: 'CLEANING',
+    fixedPrice: 499,
+    estimatedMins: 60,
+    imageTag: 'cleaning-bath',
+    description:
+      'Remove stubborn hard-water lime scale from glass partitions, chrome mixers, wall tiles, WC bowl, and exhaust louvers.',
+    includedTasks: [
+      'Descale hard-water stains from tiles, taps & showerheads',
+      'Acid-free grouting scrub & mirror/glass partition polish',
+      'High-temp steam sanitization of WC commode & washbasin',
+      'Deodorize & rinse floor traps cleanly',
+    ],
+    excludedTasks: [
+      'Will NOT re-grout cracked floor tiles or waterproof walls',
+      'Will NOT clear deep main-line sewer blockages',
+      'Will NOT service electric geyser heating elements',
+    ],
+    allowedAddOns: [
+      { name: 'Additional Bathroom Full Deep Clean', price: 399 },
+      { name: 'Hard-Water Showerhead Lime Treatment', price: 150 },
+      { name: 'Mirror & Glass Coating Polish', price: 180 },
+    ],
+  },
 ];
 
 async function runSeed({ silent = false } = {}) {
@@ -340,6 +392,23 @@ async function runSeed({ silent = false } = {}) {
     location: { type: 'Point', coordinates: [75.775, 26.905] },
   });
 
+  const cleaningTech = await User.create({
+    name: 'Deep Cleaning Specialist',
+    email: 'cleaning@fixflow.in',
+    password: 'password123',
+    phone: '+91 98290 11005',
+    role: 'technician',
+    tradeRole: 'CLEANING',
+    isVerified: true,
+    isOnline: true,
+    ratingAverage: 4.9,
+    ratingCount: 31,
+    completedJobsCount: 31,
+    addressLabel: 'C-Scheme, Ashok Marg, Jaipur',
+    kycDocumentNote: 'Verified Hygiene & Steam Clean Crew #RJ-CL-308',
+    location: { type: 'Point', coordinates: [75.7873, 26.9124] },
+  });
+
   const carpenter = await User.create({
     name: 'Carpenter',
     email: 'carpenter@fixflow.in',
@@ -361,8 +430,6 @@ async function runSeed({ silent = false } = {}) {
 
   // Create 1 realistic completed historical repair for Homeowner Preventive Pro Log
   const acService = createdServices.find((s) => s.tradeRole === 'APPLIANCE_HVAC');
-  const otpPlain = '4829';
-  const otpHash = await bcrypt.hash(otpPlain, 8);
   const basePrice = acService.fixedPrice;
   const discountAmount = Math.round(basePrice * 0.15);
   const totalAmount = basePrice - discountAmount;
