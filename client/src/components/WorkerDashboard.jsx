@@ -893,18 +893,31 @@ export default function WorkerDashboard({
               <div className="space-y-4 lg:col-span-6">
                 <LiveMap
                   homeCoords={
-                    booking.userLiveLocation?.coordinates?.length === 2
-                      ? booking.userLiveLocation.coordinates
-                      : booking.serviceLocation?.coordinates
+                    booking.locationSharingActive && booking.liveLocationConsent
+                      ? booking.userLiveLocation?.coordinates || null
+                      : null
                   }
                   techCoords={user.location?.coordinates}
                   homeLabel={booking.serviceLocation?.address}
                   techLabel={`${user.name} (You)`}
-                  locationSharingActive={booking.locationSharingActive !== false}
+                  locationSharingActive={Boolean(
+                    booking.locationSharingActive &&
+                      booking.liveLocationConsent &&
+                      booking.userLiveLocation?.coordinates?.length === 2
+                  )}
                   userLiveUpdatedAt={booking.userLiveLocation?.updatedAt}
-                  showNavigateButton={true}
+                  showNavigateButton={Boolean(
+                    booking.locationSharingActive &&
+                      booking.liveLocationConsent &&
+                      booking.userLiveLocation?.coordinates?.length === 2
+                  )}
                   heightClass="h-56"
                 />
+                {!booking.locationSharingActive && (
+                  <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                    Customer live GPS is currently paused/disabled. Confirmed address: <strong>{booking.serviceLocation?.address}</strong>
+                  </p>
+                )}
                 <JobChat booking={booking} currentUser={user} onBookingUpdated={onBookingsRefresh} />
               </div>
             </div>

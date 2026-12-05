@@ -384,21 +384,42 @@ export default function App() {
         ).length
       : 0;
 
-  // Real browser watchPosition streaming while homeowner has active bookings with live sharing enabled
+  const [browserGpsPermission, setBrowserGpsPermission] = useState('prompt');
+
+  useEffect(() => {
+    if (!navigator?.permissions?.query) return;
+    let mounted = true;
+    navigator.permissions
+      .query({ name: 'geolocation' })
+      .then((res) => {
+        if (!mounted) return;
+        setBrowserGpsPermission(res.state);
+        res.onchange = () => {
+          if (mounted) setBrowserGpsPermission(res.state);
+        };
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Real browser watchPosition streaming ONLY when BOTH browser permission is granted AND assigned booking has explicit liveLocationConsent + locationSharingActive
   const activeLiveBookingIds =
-    user?.role === 'homeowner'
+    user?.role === 'homeowner' && browserGpsPermission === 'granted'
       ? bookings
           .filter(
             (b) =>
               b.locationSharingActive &&
-              ['REQUESTED', 'ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING'].includes(b.status)
+              b.liveLocationConsent &&
+              ['ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING'].includes(b.status)
           )
           .map((b) => b._id)
           .join(',')
       : '';
 
   useEffect(() => {
-    if (!activeLiveBookingIds || !navigator?.geolocation) return;
+    if (!activeLiveBookingIds || !navigator?.geolocation || browserGpsPermission !== 'granted') return;
     const ids = activeLiveBookingIds.split(',').filter(Boolean);
     if (ids.length === 0) return;
 
@@ -424,7 +445,7 @@ export default function App() {
     return () => {
       navigator.geolocation.clearWatch(watchId);
     };
-  }, [activeLiveBookingIds]);
+  }, [activeLiveBookingIds, browserGpsPermission]);
 
   function handleBookAgain(booking) {
     if (booking.isCustom) {

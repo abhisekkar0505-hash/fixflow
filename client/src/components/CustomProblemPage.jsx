@@ -51,6 +51,7 @@ export default function CustomProblemPage({
   const [nearbyLoading, setNearbyLoading] = useState(false);
   const [nearbyData, setNearbyData] = useState(null);
   const [selectedWorkerId, setSelectedWorkerId] = useState('');
+  const [liveLocationConsent, setLiveLocationConsent] = useState(false);
   const [scopeChecked, setScopeChecked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -195,6 +196,7 @@ export default function CustomProblemPage({
       fd.append('lat', String(activeLat));
       fd.append('lng', String(activeLng));
       fd.append('scopeAccepted', 'true');
+      fd.append('liveLocationConsent', liveLocationConsent ? 'true' : 'false');
       if (selectedWorkerId) fd.append('preferredTechnicianId', selectedWorkerId);
       if (chosenExtras.length > 0) fd.append('requestedExtraWork', JSON.stringify(chosenExtras));
       if (extraWorkNote.trim()) fd.append('extraWorkNote', extraWorkNote.trim());
@@ -384,8 +386,14 @@ export default function CustomProblemPage({
             </div>
           )}
 
-          {/* Location + Worker Proximity Check */}
+          {/* Location + Explicit Permission & Live Sharing Consent */}
           <div className="rounded-2xl border border-[#ECE9E1] bg-[#FAF9F6] p-4 space-y-3">
+            <div className="rounded-xl border border-pine-200 bg-white p-3 text-[11px] leading-relaxed text-slate-600">
+              <p className="font-extrabold text-ink">Location Privacy &amp; Explicit Permission:</p>
+              <p>
+                FixFlow never turns on live GPS automatically. Click <strong>Allow &amp; Detect GPS</strong> to confirm your address once, or use manual address fallback if GPS is denied/unavailable. Live location sharing with the worker stays <strong>OFF</strong> unless you explicitly consent below, and only begins after assignment.
+              </p>
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="flex items-center gap-1.5 text-xs font-extrabold text-ink">
@@ -394,15 +402,15 @@ export default function CustomProblemPage({
                 </p>
                 {gpsStatus === 'granted' ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                    <CheckCircle2 className="h-3 w-3" /> GPS Enabled
+                    <CheckCircle2 className="h-3 w-3" /> Browser Permission: Granted
                   </span>
                 ) : gpsStatus === 'denied' || gpsStatus === 'unsupported' ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
-                    <ShieldAlert className="h-3 w-3" /> {gpsStatus === 'denied' ? 'GPS Denied' : 'GPS Unavailable'}
+                    <ShieldAlert className="h-3 w-3" /> {gpsStatus === 'denied' ? 'Permission Denied — Manual Fallback' : 'GPS Unavailable — Manual Fallback'}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                    GPS Prompt Required
+                    Explicit Click Required
                   </span>
                 )}
               </div>
@@ -411,7 +419,7 @@ export default function CustomProblemPage({
                 onClick={handleDetectGps}
                 className="inline-flex items-center gap-1.5 rounded-full bg-pine-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-pine-700"
               >
-                <LocateFixed className="h-3 w-3" /> Detect My Live GPS
+                <LocateFixed className="h-3 w-3" /> Allow &amp; Detect GPS
               </button>
             </div>
 
@@ -501,6 +509,18 @@ export default function CustomProblemPage({
               ) : null}
             </div>
           </div>
+
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-pine-200 bg-pine-50/70 p-4">
+            <input
+              type="checkbox"
+              checked={liveLocationConsent}
+              onChange={(e) => setLiveLocationConsent(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded accent-pine-600"
+            />
+            <span className="text-xs font-semibold leading-relaxed text-pine-950">
+              <strong>Share Live Location With Assigned Worker (Optional Consent):</strong> Allow live GPS tracking only after a worker accepts this request. You can stop sharing at any time.
+            </span>
+          </label>
 
           <label className="flex cursor-pointer items-start gap-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4">
             <input

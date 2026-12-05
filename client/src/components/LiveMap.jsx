@@ -134,10 +134,10 @@ export default function LiveMap({
       <div className="flex flex-col items-center justify-center rounded-2xl border border-[#E6E3DC] bg-[#FAF9F6] p-6 text-center">
         <ShieldCheck className="h-7 w-7 text-pine-700" />
         <p className="mt-2 text-xs font-extrabold text-ink">
-          Live Location Sharing Ended
+          Live Location Sharing Off / Paused
         </p>
         <p className="mt-1 max-w-sm text-[11px] text-slate-600">
-          For user privacy, real-time GPS sharing stops automatically when the booking is completed, cancelled, or before assignment.
+          For user privacy, live GPS sharing only activates after worker assignment with your explicit consent, and stops immediately when paused, completed, or cancelled.
         </p>
       </div>
     );

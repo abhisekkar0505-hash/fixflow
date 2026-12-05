@@ -38,6 +38,7 @@ export default function BookingScopeModal({
   const [selectedWorkerId, setSelectedWorkerId] = useState('');
   const [selectedExtras, setSelectedExtras] = useState([]);
   const [extraWorkNote, setExtraWorkNote] = useState('');
+  const [liveLocationConsent, setLiveLocationConsent] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const checkNearby = useCallback(
@@ -182,6 +183,7 @@ export default function BookingScopeModal({
           preferredTechnicianId: selectedWorkerId || null,
           requestedExtraWork: chosenExtraObjects,
           extraWorkNote: extraWorkNote.trim(),
+          liveLocationConsent: Boolean(liveLocationConsent),
         },
       });
       notify?.(
@@ -303,25 +305,31 @@ export default function BookingScopeModal({
             </div>
           </div>
 
-          {/* Location + Live GPS */}
+          {/* Location + Explicit Permission & Live Sharing Consent */}
           <div className="rounded-2xl border border-[#ECE9E1] bg-[#FAF9F6] p-4 space-y-3">
+            <div className="rounded-xl border border-pine-200 bg-white p-3 text-[11px] leading-relaxed text-slate-600">
+              <p className="font-extrabold text-ink">Why FixFlow asks for your location:</p>
+              <p>
+                We only read your browser GPS when you click <strong>Allow &amp; Detect GPS</strong> below to confirm nearby workers (&le;15 km). Live location sharing with a worker stays <strong>OFF</strong> by default unless you separately opt in below—and only activates after a worker is assigned.
+              </p>
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="flex items-center gap-1.5 text-xs font-extrabold text-ink">
                   <MapPin className="h-3.5 w-3.5 text-pine-600" />
-                  <span>Service Location & Live Sharing</span>
+                  <span>Confirm Service Location</span>
                 </p>
                 {gpsStatus === 'granted' ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                    <CheckCircle2 className="h-3 w-3" /> GPS Enabled
+                    <CheckCircle2 className="h-3 w-3" /> Browser Permission: Granted
                   </span>
                 ) : gpsStatus === 'denied' || gpsStatus === 'unsupported' ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
-                    <ShieldAlert className="h-3 w-3" /> {gpsStatus === 'denied' ? 'GPS Denied' : 'GPS Unavailable'}
+                    <ShieldAlert className="h-3 w-3" /> {gpsStatus === 'denied' ? 'Permission Denied — Enter Address Manually' : 'GPS Unavailable — Use Manual Address'}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                    GPS Prompt
+                    Explicit Click Required
                   </span>
                 )}
               </div>
@@ -330,7 +338,7 @@ export default function BookingScopeModal({
                 onClick={handleDetectGps}
                 className="inline-flex items-center gap-1 rounded-full bg-pine-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-pine-700"
               >
-                <LocateFixed className="h-3 w-3" /> Detect My Live GPS
+                <LocateFixed className="h-3 w-3" /> Allow &amp; Detect GPS
               </button>
             </div>
 
@@ -461,6 +469,19 @@ export default function BookingScopeModal({
               ) : null}
             </div>
           </div>
+
+          {/* Separate Explicit Live-Location Sharing Consent */}
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-pine-200 bg-pine-50/70 p-4">
+            <input
+              type="checkbox"
+              checked={liveLocationConsent}
+              onChange={(e) => setLiveLocationConsent(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded accent-pine-600"
+            />
+            <span className="text-xs font-semibold leading-relaxed text-pine-950">
+              <strong>Share Live Location With Assigned Worker (Optional Consent):</strong> Allow continuous real-time GPS updates only <em>after</em> a verified worker accepts this booking so they can navigate to you. You can stop sharing at any time, and tracking stops automatically when finished or cancelled.
+            </span>
+          </label>
 
           {/* Mandatory Checkbox */}
           <label className="flex cursor-pointer items-start gap-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4">

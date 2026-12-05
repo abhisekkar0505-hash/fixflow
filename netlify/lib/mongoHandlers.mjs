@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import {
@@ -12,6 +13,25 @@ import {
 const MAX_DISPATCH_METERS = 15000;
 const MAX_ARRIVAL_METERS = 150;
 const CUSTOM_VISIT_BASE_FEE = 199;
+const ASSIGNED_SHARING_STATUSES = ['ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING'];
+const OTP_ATTEMPT_COOLDOWN_MS = 2500;
+
+async function generateUniqueActiveOtp() {
+  const activeDocs = await Booking.find({
+    status: { $nin: ['COMPLETED', 'CANCELLED'] },
+    otpInvalidated: { $ne: true },
+  })
+    .select('+otpPlainForOwner')
+    .lean();
+  const activeOtps = new Set(activeDocs.map((d) => d.otpPlainForOwner).filter(Boolean));
+  for (let i = 0; i < 40; i++) {
+    const candidate = String(crypto.randomInt(1000, 10000));
+    if (!activeOtps.has(candidate)) {
+      return candidate;
+    }
+  }
+  return String(crypto.randomInt(1000, 10000));
+}
 
 function json(data, status = 200) {
   return Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -344,6 +364,7 @@ export async function handleMongoRoute({
     preferredTechnicianId,
     extraWorkItems = [],
     extraWorkNote = '',
+    liveLocationConsent = false,
   }) {
     if (!scopeAccepted) {
       return {
@@ -410,8 +431,8 @@ export async function handleMongoRoute({
     const subtotal = basePrice + extraWorkCharge;
     const discountAmount = user.subscriptionPlan === 'preventive_pro' ? Math.round(subtotal * 0.15) : 0;
     const totalAmount = subtotal - discountAmount;
-    const otpPlain = String(Math.floor(1000 + Math.random() * 9000));
-    const otpHash = await bcrypt.hash(otpPlain, 8);
+    const otpPlain = await generateUniqueActiveOtp();
+    const otpHash = await bcrypt.hash(otpPlain, 10);
 
     const booking = await Booking.create({
       homeownerId: user._id,
@@ -424,8 +445,8 @@ export async function handleMongoRoute({
       additionalInstructions,
       customPhotoUrls,
       serviceLocation: { type: 'Point', coordinates: coords, address: cleanAddress },
-      userLiveLocation: { type: 'Point', coordinates: coords, updatedAt: new Date() },
-      locationSharingActive: true,
+      liveLocationConsent: Boolean(liveLocationConsent),
+      locationSharingActive: false,
       status: 'REQUESTED',
       scopeAcceptedByCustomer: true,
       basePrice,
@@ -470,6 +491,7 @@ export async function handleMongoRoute({
       requestedExtraWork,
       extraWorkItems,
       extraWorkNote,
+      liveLocationConsent,
     } = await req.json();
 
     const service = await ServiceCatalog.findById(serviceId);
@@ -487,6 +509,7 @@ export async function handleMongoRoute({
       preferredTechnicianId,
       extraWorkItems: requestedExtraWork || extraWorkItems,
       extraWorkNote,
+      liveLocationConsent: liveLocationConsent === true || liveLocationConsent === 'true',
     });
     return out.error || out.response;
   }
@@ -502,7 +525,7 @@ export async function handleMongoRoute({
 
     if (contentType.includes('multipart/form-data')) {
       const fd = await req.formData();
-      for (const key of ['customTitle', 'customDescription', 'tradeRole', 'additionalInstructions', 'address', 'lat', 'lng', 'scopeAccepted', 'preferredTechnicianId', 'requestedExtraWork', 'extraWorkItems', 'extraWorkNote']) {
+      for (const key of ['customTitle', 'customDescription', 'tradeRole', 'additionalInstructions', 'address', 'lat', 'lng', 'scopeAccepted', 'preferredTechnicianId', 'requestedExtraWork', 'extraWorkItems', 'extraWorkNote', 'liveLocationConsent']) {
         if (fd.has(key)) payload[key] = fd.get(key);
       }
       const files = [...fd.getAll('photos'), ...fd.getAll('photo')].filter(
@@ -547,6 +570,7 @@ export async function handleMongoRoute({
       preferredTechnicianId: payload.preferredTechnicianId || null,
       extraWorkItems: parsedExtra,
       extraWorkNote: payload.extraWorkNote,
+      liveLocationConsent: payload.liveLocationConsent === true || payload.liveLocationConsent === 'true',
     });
     return out.error || out.response;
   }
@@ -557,14 +581,58 @@ export async function handleMongoRoute({
     const user = await getAuthUser(req, jwtSecret);
     if (!user) return json({ message: 'Authentication required' }, 401);
 
+    if (method === 'PATCH' && action === 'location-sharing') {
+      const booking = await Booking.findById(bookingId);
+      if (!booking) return json({ message: 'Booking not found' }, 404);
+      if (String(booking.homeownerId) !== user._id.toString()) {
+        return json({ message: 'Not your booking.' }, 403);
+      }
+      const body = await req.json().catch(() => ({}));
+      const active = Boolean(body?.active);
+      if (!active) {
+        booking.liveLocationConsent = false;
+        booking.locationSharingActive = false;
+        booking.userLiveLocation = undefined;
+        booking.timeline.push({ label: 'Customer stopped live location sharing.' });
+        await booking.save();
+        return json({ booking: await formatMongoBooking(booking._id, user) });
+      }
+      if (!ASSIGNED_SHARING_STATUSES.includes(booking.status)) {
+        return json(
+          { message: 'Live location sharing activates only once a worker is assigned and before completion.' },
+          400
+        );
+      }
+      booking.liveLocationConsent = true;
+      booking.locationSharingActive = true;
+      const lat = Number(body?.lat);
+      const lng = Number(body?.lng);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        booking.userLiveLocation = { type: 'Point', coordinates: [lng, lat], updatedAt: new Date() };
+      }
+      booking.timeline.push({ label: 'Customer explicitly enabled live location sharing for assigned worker.' });
+      await booking.save();
+      return json({ booking: await formatMongoBooking(booking._id, user) });
+    }
+
     if (method === 'PATCH' && action === 'live-location') {
       const booking = await Booking.findById(bookingId);
       if (!booking) return json({ message: 'Booking not found' }, 404);
       if (String(booking.homeownerId) !== user._id.toString()) {
         return json({ message: 'Not your booking.' }, 403);
       }
-      if (['COMPLETED', 'CANCELLED'].includes(booking.status) || !booking.locationSharingActive) {
-        return json({ message: 'Location sharing is stopped for completed or cancelled bookings.' }, 400);
+      if (
+        !ASSIGNED_SHARING_STATUSES.includes(booking.status) ||
+        !booking.locationSharingActive ||
+        !booking.liveLocationConsent
+      ) {
+        return json(
+          {
+            message:
+              'Live location sharing is not active (requires worker assignment and your explicit sharing consent).',
+          },
+          400
+        );
       }
       const body = await req.json();
       const lat = Number(body.lat);
@@ -623,7 +691,20 @@ export async function handleMongoRoute({
           $or: [{ preferredTechnicianId: null }, { preferredTechnicianId: user._id }],
         },
         {
-          $set: { status: 'ASSIGNED', technicianId: user._id },
+          $set: {
+            status: 'ASSIGNED',
+            technicianId: user._id,
+            locationSharingActive: Boolean(preCheck?.liveLocationConsent),
+            ...(preCheck?.liveLocationConsent && preCheck?.serviceLocation?.coordinates?.length === 2
+              ? {
+                  userLiveLocation: {
+                    type: 'Point',
+                    coordinates: preCheck.serviceLocation.coordinates,
+                    updatedAt: new Date(),
+                  },
+                }
+              : {}),
+          },
           $push: { timeline: { label: `Accepted by ${user.name} (atomic lock)` } },
         },
         { new: true }
@@ -852,9 +933,19 @@ export async function handleMongoRoute({
           429
         );
       }
+      if (
+        booking.otpLastAttemptAt &&
+        Date.now() - new Date(booking.otpLastAttemptAt).getTime() < OTP_ATTEMPT_COOLDOWN_MS
+      ) {
+        return json(
+          { message: 'Too many rapid OTP verification attempts. Wait 3 seconds before retrying.' },
+          429
+        );
+      }
       const isMatch = await bcrypt.compare(otp, booking.otpHash);
       if (!isMatch) {
         booking.otpAttempts += 1;
+        booking.otpLastAttemptAt = new Date();
         await booking.save();
         return json(
           { message: `Incorrect 4-digit Secret Code (${3 - booking.otpAttempts} attempts remaining).` },
@@ -874,6 +965,7 @@ export async function handleMongoRoute({
       booking.otpPlainForOwner = null;
       booking.otpHash = null;
       booking.otpInvalidated = true;
+      booking.liveLocationConsent = false;
       booking.locationSharingActive = false;
       booking.userLiveLocation = undefined;
       booking.timeline.push({

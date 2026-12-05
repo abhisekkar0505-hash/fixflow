@@ -138,6 +138,62 @@ export default function HomeownerPortal({
     }
   }
 
+  async function handleToggleLocationSharing(booking, nextActive) {
+    setRespondingAddonId(booking._id);
+    if (!nextActive) {
+      try {
+        await apiRequest(`/api/bookings/${booking._id}/location-sharing`, {
+          method: 'PATCH',
+          body: { active: false },
+        });
+        await onBookingsRefresh();
+        notify('Live location sharing stopped. Your live GPS is no longer shared with the worker.');
+      } catch (err) {
+        notify(err.message, 'error');
+      } finally {
+        setRespondingAddonId('');
+      }
+      return;
+    }
+
+    if (!navigator?.geolocation) {
+      setRespondingAddonId('');
+      notify('Browser geolocation is unavailable on this device.', 'error');
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          await apiRequest(`/api/bookings/${booking._id}/location-sharing`, {
+            method: 'PATCH',
+            body: {
+              active: true,
+              lat: Number(pos.coords.latitude.toFixed(6)),
+              lng: Number(pos.coords.longitude.toFixed(6)),
+            },
+          });
+          await onBookingsRefresh();
+          notify('Explicit consent recorded — live location sharing is now ACTIVE for your assigned worker.');
+        } catch (err) {
+          notify(err.message, 'error');
+        } finally {
+          setRespondingAddonId('');
+        }
+      },
+      (err) => {
+        setRespondingAddonId('');
+        notify(
+          err.code === 1
+            ? 'Browser location permission was denied. Enable GPS permission in browser settings before sharing live location.'
+            : `GPS unavailable (${err.message}).`,
+          'warning'
+        );
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+    );
+  }
+
   async function handleSubmitRating(e) {
     e.preventDefault();
     if (!ratingTarget) return;
@@ -387,8 +443,51 @@ export default function HomeownerPortal({
                           </div>
                         </div>
                         <div className="rounded-2xl bg-white px-5 py-2 font-mono text-3xl font-black tracking-[0.28em] text-ink shadow-sm ring-1 ring-pine-500/20">
-                          {booking.otpPlainForOwner || '••••'}
+                          {booking.otpPlainForOwner || 'Invalidated'}
                         </div>
+                      </div>
+
+                      {/* Explicit Live Location Sharing Control Box */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E5E2DA] bg-[#FAF9F6] p-3.5 text-xs">
+                        <div>
+                          <p className="font-extrabold text-ink">
+                            {booking.status === 'REQUESTED'
+                              ? 'Live Location: Protected Until Assignment'
+                              : booking.locationSharingActive && booking.liveLocationConsent
+                              ? 'Live Location Sharing: ACTIVE'
+                              : 'Live Location Sharing: OFF (Private)'}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {booking.status === 'REQUESTED'
+                              ? booking.liveLocationConsent
+                                ? 'You opted in — sharing begins only after a worker accepts.'
+                                : 'Off by default. You can enable sharing once a worker is assigned.'
+                              : booking.locationSharingActive && booking.liveLocationConsent
+                              ? 'Streaming real-time GPS only to your assigned worker.'
+                              : 'Your live GPS is NOT being shared with anyone.'}
+                          </p>
+                        </div>
+                        {['ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING'].includes(booking.status) && (
+                          booking.locationSharingActive && booking.liveLocationConsent ? (
+                            <button
+                              type="button"
+                              disabled={respondingAddonId === booking._id}
+                              onClick={() => handleToggleLocationSharing(booking, false)}
+                              className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-extrabold text-rose-800 hover:bg-rose-100 disabled:opacity-60"
+                            >
+                              Stop Sharing Location
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={respondingAddonId === booking._id}
+                              onClick={() => handleToggleLocationSharing(booking, true)}
+                              className="rounded-xl bg-pine-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-pine-700 disabled:opacity-60"
+                            >
+                              Allow &amp; Share Live Location
+                            </button>
+                          )
+                        )}
                       </div>
 
                       {booking.technicianId ? (
@@ -479,15 +578,15 @@ export default function HomeownerPortal({
 
                     <div className="space-y-4 lg:col-span-6">
                       <LiveMap
-                        homeCoords={
-                          booking.userLiveLocation?.coordinates?.length === 2
-                            ? booking.userLiveLocation.coordinates
-                            : booking.serviceLocation?.coordinates
-                        }
+                        homeCoords={booking.userLiveLocation?.coordinates || null}
                         techCoords={techCoords}
                         homeLabel={booking.serviceLocation?.address}
                         techLabel={booking.technicianId?.name || 'Worker'}
-                        locationSharingActive={booking.locationSharingActive !== false}
+                        locationSharingActive={Boolean(
+                          booking.locationSharingActive &&
+                            booking.liveLocationConsent &&
+                            booking.userLiveLocation?.coordinates?.length === 2
+                        )}
                         userLiveUpdatedAt={booking.userLiveLocation?.updatedAt}
                         heightClass="h-60"
                       />

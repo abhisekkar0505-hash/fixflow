@@ -17,6 +17,7 @@ function sanitizeBookingObject(rawObj, viewerUser) {
   const isOwner = Boolean(viewerId && viewerId === ownerId);
   const isAssignedTech = Boolean(viewerId && techId && viewerId === techId);
   const isActive = !['COMPLETED', 'CANCELLED'].includes(obj.status);
+  const isLiveSharingStatus = ['ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING'].includes(obj.status);
 
   delete obj.otpHash;
 
@@ -24,14 +25,20 @@ function sanitizeBookingObject(rawObj, viewerUser) {
     delete obj.otpPlainForOwner;
   }
 
-  // Strip homeowner's raw user profile coordinates for non-owners; share booking live location ONLY with assigned tech while active
+  // Strip homeowner's raw user profile coordinates for non-owners; share booking live location ONLY with assigned tech while active & explicitly consented
   if (!isOwner && obj.homeownerId && typeof obj.homeownerId === 'object') {
     const cleanOwner = { ...obj.homeownerId };
     delete cleanOwner.location;
     obj.homeownerId = cleanOwner;
   }
 
-  if (!obj.locationSharingActive || !isActive || (!isOwner && !isAssignedTech)) {
+  const canSeeLiveLocation =
+    Boolean(obj.locationSharingActive) &&
+    Boolean(obj.liveLocationConsent) &&
+    isLiveSharingStatus &&
+    (isOwner || isAssignedTech);
+
+  if (!canSeeLiveLocation) {
     delete obj.userLiveLocation;
     if (!isOwner && obj.serviceLocation && !isAssignedTech && viewerUser?.role !== 'admin') {
       obj.serviceLocation = {

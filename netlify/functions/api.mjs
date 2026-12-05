@@ -16,6 +16,22 @@ const JWT_SECRET =
 
 const MAX_ARRIVAL_METERS = 150;
 const CUSTOM_VISIT_BASE_FEE = 199;
+const ASSIGNED_SHARING_STATUSES = ['ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING'];
+const OTP_ATTEMPT_COOLDOWN_MS = 2500;
+
+function generateUniqueBlobOtp(db) {
+  const activeOtps = new Set(
+    (db?.bookings || [])
+      .filter((b) => !['COMPLETED', 'CANCELLED'].includes(b.status) && !b.otpInvalidated)
+      .map((b) => b.otpPlainForOwner)
+      .filter(Boolean)
+  );
+  for (let i = 0; i < 40; i++) {
+    const candidate = String(crypto.randomInt(1000, 10000));
+    if (!activeOtps.has(candidate)) return candidate;
+  }
+  return String(crypto.randomInt(1000, 10000));
+}
 
 const EXTRA_WORK_CATALOG = {
   PLUMBING: [
@@ -650,9 +666,13 @@ function populateBooking(booking, db, viewerUser) {
   const isAssignedTech = Boolean(viewerUser && viewerUser.role === 'technician' && viewerId === booking.technicianId);
   const isAdmin = Boolean(viewerUser && viewerUser.role === 'admin');
   const isActive = ACTIVE_LIVE_LOCATION_STATUSES.includes(booking.status);
+  const isLiveSharingStatus = ASSIGNED_SHARING_STATUSES.includes(booking.status);
 
   const canSeeLiveLocation =
-    Boolean(booking.locationSharingActive) && isActive && (isOwner || isAssignedTech);
+    Boolean(booking.locationSharingActive) &&
+    Boolean(booking.liveLocationConsent) &&
+    isLiveSharingStatus &&
+    (isOwner || isAssignedTech);
 
   const out = {
     ...booking,
@@ -1078,6 +1098,7 @@ export default async (req) => {
       const preferredTechnicianId = String(fd.get('preferredTechnicianId') || '').trim();
       const requestedExtraRaw = fd.get('requestedExtraWork') || fd.get('extraWorkItems');
       const extraWorkNote = String(fd.get('extraWorkNote') || '').trim();
+      const liveLocationConsent = String(fd.get('liveLocationConsent') || '') === 'true';
 
       if (!scopeAccepted) {
         return json(
@@ -1113,10 +1134,9 @@ export default async (req) => {
         }
       }
 
-      const otpPlain = String(Math.floor(1000 + Math.random() * 9000));
-      const otpHash = await bcrypt.hash(otpPlain, 8);
-
-      const res = await mutateDb((db) => {
+      const res = await mutateDb(async (db) => {
+        const otpPlain = generateUniqueBlobOtp(db);
+        const otpHash = await bcrypt.hash(otpPlain, 10);
         const user = getAuthUser(req, db);
         if (!user) return { abort: true, status: 401, message: 'Authentication required' };
         if (user.role !== 'homeowner') {
@@ -1182,8 +1202,9 @@ export default async (req) => {
           additionalInstructions,
           customPhotoUrls,
           serviceLocation: { type: 'Point', coordinates: coords, address: cleanAddress },
-          userLiveLocation: { coordinates: coords, updatedAt: now },
-          locationSharingActive: true,
+          userLiveLocation: null,
+          liveLocationConsent,
+          locationSharingActive: false,
           status: 'REQUESTED',
           scopeAcceptedByCustomer: true,
           basePrice,
@@ -1233,7 +1254,7 @@ export default async (req) => {
     // Bookings: CREATE (with 15km proximity enforcement + optional preferred worker + Extra Work)
     if (method === 'POST' && pathname === '/api/bookings') {
       const body = await req.json();
-      const { serviceId, address, lat, lng, scopeAccepted, preferredTechnicianId, requestedExtraWork, extraWorkItems, extraWorkNote } = body;
+      const { serviceId, address, lat, lng, scopeAccepted, preferredTechnicianId, requestedExtraWork, extraWorkItems, extraWorkNote, liveLocationConsent } = body;
       if (!scopeAccepted) {
         return json(
           {
@@ -1244,10 +1265,9 @@ export default async (req) => {
         );
       }
 
-      const otpPlain = String(Math.floor(1000 + Math.random() * 9000));
-      const otpHash = await bcrypt.hash(otpPlain, 8);
-
-      const res = await mutateDb((db) => {
+      const res = await mutateDb(async (db) => {
+        const otpPlain = generateUniqueBlobOtp(db);
+        const otpHash = await bcrypt.hash(otpPlain, 10);
         const user = getAuthUser(req, db);
         if (!user) return { abort: true, status: 401, message: 'Authentication required' };
         if (user.role !== 'homeowner') {
@@ -1319,8 +1339,9 @@ export default async (req) => {
           additionalInstructions: '',
           customPhotoUrls: [],
           serviceLocation: { type: 'Point', coordinates: coords, address: cleanAddress },
-          userLiveLocation: { coordinates: coords, updatedAt: now },
-          locationSharingActive: true,
+          userLiveLocation: null,
+          liveLocationConsent: Boolean(liveLocationConsent === true || liveLocationConsent === 'true'),
+          locationSharingActive: false,
           status: 'REQUESTED',
           scopeAcceptedByCustomer: true,
           basePrice,
@@ -1374,7 +1395,50 @@ export default async (req) => {
     if (bookingMatch) {
       const [, bookingId, action] = bookingMatch;
 
-      // UPDATE LIVE USER LOCATION (Owner only while booking is active)
+      // TOGGLE LIVE LOCATION SHARING CONSENT (Owner only)
+      if (method === 'PATCH' && action === 'location-sharing') {
+        const body = await req.json().catch(() => ({}));
+        const active = Boolean(body?.active);
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === bookingId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (user.role !== 'homeowner' || booking.homeownerId !== user._id) {
+            return { abort: true, status: 403, message: 'Only the booking owner can control location sharing.' };
+          }
+          if (!active) {
+            booking.liveLocationConsent = false;
+            booking.locationSharingActive = false;
+            booking.userLiveLocation = null;
+            booking.timeline.push({ label: 'Customer stopped live location sharing.', at: new Date().toISOString() });
+            return { booking: populateBooking(booking, db, user) };
+          }
+          if (!ASSIGNED_SHARING_STATUSES.includes(booking.status)) {
+            return {
+              abort: true,
+              status: 400,
+              message: 'Live location sharing activates only once a worker is assigned and before completion.',
+            };
+          }
+          booking.liveLocationConsent = true;
+          booking.locationSharingActive = true;
+          const latNum = Number(body?.lat);
+          const lngNum = Number(body?.lng);
+          if (Number.isFinite(latNum) && Number.isFinite(lngNum)) {
+            booking.userLiveLocation = { coordinates: [lngNum, latNum], updatedAt: new Date().toISOString() };
+          }
+          booking.timeline.push({
+            label: 'Customer explicitly enabled live location sharing for assigned worker.',
+            at: new Date().toISOString(),
+          });
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ booking: res.booking });
+      }
+
+      // UPDATE LIVE USER LOCATION (Owner only while assigned & explicitly consented)
       if (method === 'PATCH' && action === 'live-location') {
         const body = await req.json().catch(() => ({}));
         const latNum = Number(body.lat);
@@ -1390,15 +1454,22 @@ export default async (req) => {
           if (user.role !== 'homeowner' || booking.homeownerId !== user._id) {
             return { abort: true, status: 403, message: 'Only the booking owner can update live location.' };
           }
-          if (!ACTIVE_LIVE_LOCATION_STATUSES.includes(booking.status)) {
-            booking.locationSharingActive = false;
-            return { abort: true, status: 400, message: 'Live location sharing stopped because booking is closed.' };
+          if (
+            !ASSIGNED_SHARING_STATUSES.includes(booking.status) ||
+            !booking.locationSharingActive ||
+            !booking.liveLocationConsent
+          ) {
+            return {
+              abort: true,
+              status: 400,
+              message:
+                'Live location sharing is not active (requires worker assignment and your explicit sharing consent).',
+            };
           }
           booking.userLiveLocation = {
             coordinates: [lngNum, latNum],
             updatedAt: new Date().toISOString(),
           };
-          booking.locationSharingActive = true;
           booking.serviceLocation = {
             ...booking.serviceLocation,
             coordinates: [lngNum, latNum],
@@ -1452,6 +1523,7 @@ export default async (req) => {
           }
           booking.status = 'CANCELLED';
           booking.paymentStatus = 'REFUNDED';
+          booking.liveLocationConsent = false;
           booking.locationSharingActive = false;
           booking.userLiveLocation = null;
           booking.otpHash = null;
@@ -1514,6 +1586,13 @@ export default async (req) => {
           }
           booking.status = 'ASSIGNED';
           booking.technicianId = user._id;
+          booking.locationSharingActive = Boolean(booking.liveLocationConsent);
+          if (booking.liveLocationConsent && booking.serviceLocation?.coordinates?.length === 2) {
+            booking.userLiveLocation = {
+              coordinates: booking.serviceLocation.coordinates,
+              updatedAt: new Date().toISOString(),
+            };
+          }
           booking.timeline.push({
             label: `Accepted by ${user.name} (atomic lock)`,
             at: new Date().toISOString(),
@@ -1750,6 +1829,15 @@ export default async (req) => {
             429
           );
         }
+        if (
+          previewBooking.otpLastAttemptAt &&
+          Date.now() - new Date(previewBooking.otpLastAttemptAt).getTime() < OTP_ATTEMPT_COOLDOWN_MS
+        ) {
+          return json(
+            { message: 'Too many rapid OTP verification attempts. Wait 3 seconds before retrying.' },
+            429
+          );
+        }
         const isMatch = await bcrypt.compare(otp, previewBooking.otpHash);
         const photoUrl = isMatch ? await saveUploadFile(file) : null;
 
@@ -1776,6 +1864,7 @@ export default async (req) => {
           }
           if (!isMatch) {
             booking.otpAttempts += 1;
+            booking.otpLastAttemptAt = new Date().toISOString();
             return {
               abort: false,
               wrongOtp: true,
@@ -1792,6 +1881,7 @@ export default async (req) => {
           booking.status = 'COMPLETED';
           booking.paymentStatus = 'RELEASED_TO_TECH';
           booking.completedAt = completedAt;
+          booking.liveLocationConsent = false;
           booking.locationSharingActive = false;
           booking.userLiveLocation = null;
           booking.otpHash = null;

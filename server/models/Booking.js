@@ -68,7 +68,8 @@ const bookingSchema = new mongoose.Schema(
       },
       updatedAt: { type: Date, default: null },
     },
-    locationSharingActive: { type: Boolean, default: true },
+    liveLocationConsent: { type: Boolean, default: false },
+    locationSharingActive: { type: Boolean, default: false },
 
     status: {
       type: String,
@@ -102,6 +103,7 @@ const bookingSchema = new mongoose.Schema(
     otpPlainForOwner: { type: String, default: null, select: false },
     otpInvalidated: { type: Boolean, default: false },
     otpAttempts: { type: Number, default: 0 },
+    otpLastAttemptAt: { type: Date, default: null },
     beforePhotoUrl: { type: String, default: null },
     afterPhotoUrl: { type: String, default: null },
     beforePhotoMeta: {

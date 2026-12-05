@@ -238,6 +238,7 @@ export function sanitizeMongoBooking(rawObj, viewerUser) {
   const isOwner = Boolean(viewerId && viewerId === ownerId);
   const isAssignedTech = Boolean(viewerId && techId && viewerId === techId);
   const isActive = !['COMPLETED', 'CANCELLED'].includes(obj.status);
+  const isLiveSharingStatus = ['ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING'].includes(obj.status);
 
   delete obj.otpHash;
   if (!isOwner || !isActive || obj.otpInvalidated) {
@@ -250,7 +251,13 @@ export function sanitizeMongoBooking(rawObj, viewerUser) {
     obj.homeownerId = cleanOwner;
   }
 
-  if (!obj.locationSharingActive || !isActive || (!isOwner && !isAssignedTech)) {
+  const canSeeLiveLocation =
+    Boolean(obj.locationSharingActive) &&
+    Boolean(obj.liveLocationConsent) &&
+    isLiveSharingStatus &&
+    (isOwner || isAssignedTech);
+
+  if (!canSeeLiveLocation) {
     delete obj.userLiveLocation;
     if (!isOwner && obj.serviceLocation && !isAssignedTech && viewerUser?.role !== 'admin') {
       obj.serviceLocation = {

@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const User = require('../models/User');
 const ServiceCatalog = require('../models/ServiceCatalog');
@@ -17,6 +18,25 @@ const router = express.Router();
 const MAX_DISPATCH_METERS = 15000;
 const MAX_ARRIVAL_METERS = 150;
 const CUSTOM_VISIT_BASE_FEE = 199;
+const ASSIGNED_SHARING_STATUSES = ['ASSIGNED', 'ARRIVED', 'IN_PROGRESS', 'ADDON_PENDING'];
+const OTP_ATTEMPT_COOLDOWN_MS = 2500;
+
+async function generateUniqueActiveOtp() {
+  const activeDocs = await Booking.find({
+    status: { $nin: ['COMPLETED', 'CANCELLED'] },
+    otpInvalidated: { $ne: true },
+  })
+    .select('+otpPlainForOwner')
+    .lean();
+  const activeOtps = new Set(activeDocs.map((d) => d.otpPlainForOwner).filter(Boolean));
+  for (let i = 0; i < 40; i++) {
+    const candidate = String(crypto.randomInt(1000, 10000));
+    if (!activeOtps.has(candidate)) {
+      return candidate;
+    }
+  }
+  return String(crypto.randomInt(1000, 10000));
+}
 
 function resolveExtraWorkItems(tradeRole, rawItems) {
   const catalog = EXTRA_WORK_CATALOG[tradeRole] || [];
@@ -194,6 +214,7 @@ async function createFixFlowBooking({
   preferredTechnicianId,
   extraWorkItems = [],
   extraWorkNote = '',
+  liveLocationConsent = false,
 }) {
   if (!scopeAccepted) {
     const err = new Error(
@@ -253,8 +274,8 @@ async function createFixFlowBooking({
   const discountAmount = isPro ? Math.round(subtotal * 0.15) : 0;
   const totalAmount = subtotal - discountAmount;
 
-  const otpPlain = String(Math.floor(1000 + Math.random() * 9000));
-  const otpHash = await bcrypt.hash(otpPlain, 8);
+  const otpPlain = await generateUniqueActiveOtp();
+  const otpHash = await bcrypt.hash(otpPlain, 10);
 
   const booking = await Booking.create({
     homeownerId: req.user._id,
@@ -271,12 +292,8 @@ async function createFixFlowBooking({
       coordinates: coords,
       address: cleanAddress,
     },
-    userLiveLocation: {
-      type: 'Point',
-      coordinates: coords,
-      updatedAt: new Date(),
-    },
-    locationSharingActive: true,
+    liveLocationConsent: Boolean(liveLocationConsent),
+    locationSharingActive: false,
     status: 'REQUESTED',
     scopeAcceptedByCustomer: true,
     basePrice,
@@ -334,6 +351,7 @@ router.post('/', authenticate, requireRole('homeowner'), async (req, res) => {
       requestedExtraWork,
       extraWorkItems,
       extraWorkNote,
+      liveLocationConsent,
     } = req.body;
 
     const service = await ServiceCatalog.findById(serviceId);
@@ -354,6 +372,7 @@ router.post('/', authenticate, requireRole('homeowner'), async (req, res) => {
       preferredTechnicianId,
       extraWorkItems: requestedExtraWork || extraWorkItems,
       extraWorkNote,
+      liveLocationConsent: liveLocationConsent === true || liveLocationConsent === 'true',
     });
 
     return res.status(201).json(result);
@@ -385,6 +404,7 @@ router.post(
         requestedExtraWork,
         extraWorkItems,
         extraWorkNote,
+        liveLocationConsent,
       } = req.body;
 
       if (!customTitle || !customDescription) {
@@ -423,6 +443,7 @@ router.post(
         preferredTechnicianId: preferredTechnicianId || null,
         extraWorkItems: parsedExtra,
         extraWorkNote,
+        liveLocationConsent: liveLocationConsent === true || liveLocationConsent === 'true',
       });
 
       return res.status(201).json(result);
@@ -434,6 +455,59 @@ router.post(
   }
 );
 
+// PATCH /api/bookings/:id/location-sharing — Explicit homeowner start/stop consent for assigned worker
+router.patch('/:id/location-sharing', authenticate, requireRole('homeowner'), async (req, res) => {
+  try {
+    const booking = await Booking.findById(req.params.id);
+    if (!booking) return res.status(404).json({ message: 'Booking not found' });
+    if (String(booking.homeownerId) !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Not your booking.' });
+    }
+
+    const active = Boolean(req.body?.active);
+    if (!active) {
+      booking.liveLocationConsent = false;
+      booking.locationSharingActive = false;
+      booking.userLiveLocation = undefined;
+      booking.timeline.push({ label: 'Customer stopped live location sharing.' });
+      await booking.save();
+
+      const io = req.app.get('io');
+      await emitBookingUpdate(io, booking._id);
+      const formatted = await formatBookingForViewer(booking._id, req.user);
+      return res.json({ booking: formatted });
+    }
+
+    if (!ASSIGNED_SHARING_STATUSES.includes(booking.status)) {
+      return res.status(400).json({
+        message: 'Live location sharing activates only once a worker is assigned and before completion.',
+      });
+    }
+
+    booking.liveLocationConsent = true;
+    booking.locationSharingActive = true;
+    const lat = Number(req.body?.lat);
+    const lng = Number(req.body?.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      booking.userLiveLocation = {
+        type: 'Point',
+        coordinates: [lng, lat],
+        updatedAt: new Date(),
+      };
+    }
+    booking.timeline.push({ label: 'Customer explicitly enabled live location sharing for assigned worker.' });
+    await booking.save();
+
+    const io = req.app.get('io');
+    await emitBookingUpdate(io, booking._id);
+    const formatted = await formatBookingForViewer(booking._id, req.user);
+    return res.json({ booking: formatted });
+  } catch (err) {
+    console.error('[Location Sharing Toggle Error]', err);
+    return res.status(500).json({ message: 'Failed to update location sharing consent' });
+  }
+});
+
 // PATCH /api/bookings/:id/live-location — Customer live GPS stream shared ONLY with assigned worker
 router.patch('/:id/live-location', authenticate, requireRole('homeowner'), async (req, res) => {
   try {
@@ -442,8 +516,14 @@ router.patch('/:id/live-location', authenticate, requireRole('homeowner'), async
     if (String(booking.homeownerId) !== req.user._id.toString()) {
       return res.status(403).json({ message: 'Not your booking.' });
     }
-    if (['COMPLETED', 'CANCELLED'].includes(booking.status) || !booking.locationSharingActive) {
-      return res.status(400).json({ message: 'Location sharing is stopped for completed or cancelled bookings.' });
+    if (
+      !ASSIGNED_SHARING_STATUSES.includes(booking.status) ||
+      !booking.locationSharingActive ||
+      !booking.liveLocationConsent
+    ) {
+      return res.status(400).json({
+        message: 'Live location sharing is not active (requires worker assignment and your explicit sharing consent).',
+      });
     }
 
     const lat = Number(req.body.lat);
@@ -519,7 +599,20 @@ router.patch('/:id/accept', authenticate, requireRole('technician'), async (req,
         $or: [{ preferredTechnicianId: null }, { preferredTechnicianId: req.user._id }],
       },
       {
-        $set: { status: 'ASSIGNED', technicianId: req.user._id },
+        $set: {
+          status: 'ASSIGNED',
+          technicianId: req.user._id,
+          locationSharingActive: Boolean(preCheck?.liveLocationConsent),
+          ...(preCheck?.liveLocationConsent && preCheck?.serviceLocation?.coordinates?.length === 2
+            ? {
+                userLiveLocation: {
+                  type: 'Point',
+                  coordinates: preCheck.serviceLocation.coordinates,
+                  updatedAt: new Date(),
+                },
+              }
+            : {}),
+        },
         $push: { timeline: { label: `Accepted by ${req.user.name} (atomic lock)` } },
       },
       { new: true }
@@ -592,6 +685,7 @@ router.patch('/:id/cancel', authenticate, requireRole('homeowner'), async (req, 
 
     booking.status = 'CANCELLED';
     booking.paymentStatus = 'REFUNDED';
+    booking.liveLocationConsent = false;
     booking.locationSharingActive = false;
     booking.userLiveLocation = undefined;
     booking.otpPlainForOwner = null;
@@ -874,10 +968,19 @@ router.post(
             'Maximum OTP attempts (3) reached. Use "Customer Refusing Secret Code — Report Problem" to escalate to Manager.',
         });
       }
+      if (
+        booking.otpLastAttemptAt &&
+        Date.now() - new Date(booking.otpLastAttemptAt).getTime() < OTP_ATTEMPT_COOLDOWN_MS
+      ) {
+        return res.status(429).json({
+          message: 'Too many rapid OTP verification attempts. Wait 3 seconds before retrying.',
+        });
+      }
 
       const isMatch = await bcrypt.compare(otp, booking.otpHash);
       if (!isMatch) {
         booking.otpAttempts += 1;
+        booking.otpLastAttemptAt = new Date();
         await booking.save();
         return res.status(400).json({
           message: `Incorrect 4-digit Secret Code (${3 - booking.otpAttempts} attempts remaining).`,
@@ -897,6 +1000,7 @@ router.post(
       booking.otpPlainForOwner = null;
       booking.otpHash = null;
       booking.otpInvalidated = true;
+      booking.liveLocationConsent = false;
       booking.locationSharingActive = false;
       booking.userLiveLocation = undefined;
 
