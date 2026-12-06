@@ -2,7 +2,6 @@ const express = require('express');
 const User = require('../models/User');
 const Booking = require('../models/Booking');
 const { authenticate, requireRole } = require('../middleware/auth');
-const { emitBookingUpdate } = require('../utils/bookingPresenter');
 
 const router = express.Router();
 
@@ -66,15 +65,6 @@ router.patch('/technicians/:id/verify', async (req, res) => {
     const cleanTech = tech.toObject();
     delete cleanTech.password;
 
-    const io = req.app.get('io');
-    if (io) {
-      io.to(`user_${tech._id.toString()}`).emit('user_updated', cleanTech);
-      io.to('role_admin').emit('admin_kyc_update', {
-        type: 'KYC_STATUS_CHANGED',
-        technician: cleanTech,
-      });
-    }
-
     return res.json({ technician: cleanTech });
   } catch (err) {
     return res.status(500).json({ message: 'Failed to update KYC verification' });
@@ -114,9 +104,6 @@ router.patch('/bookings/:id/resolve-dispute', async (req, res) => {
     if (booking.technicianId) {
       await User.findByIdAndUpdate(booking.technicianId, { $inc: { completedJobsCount: 1 } });
     }
-
-    const io = req.app.get('io');
-    await emitBookingUpdate(io, booking._id);
 
     return res.json({ booking });
   } catch (err) {

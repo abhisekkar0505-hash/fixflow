@@ -11,7 +11,6 @@ const { haversineDistanceMeters } = require('../utils/geo');
 const {
   sanitizeBookingObject,
   formatBookingForViewer,
-  emitBookingUpdate,
 } = require('../utils/bookingPresenter');
 
 const router = express.Router();
@@ -335,23 +334,8 @@ async function createFixFlowBooking({
     ],
   });
 
-  const io = req.app.get('io');
   const formattedForOwner = await formatBookingForViewer(booking._id, req.user);
   const targetTechs = chosenTech ? [chosenTech] : dispatchPool;
-
-  if (io) {
-    for (const tech of targetTechs) {
-      const dist = coords ? haversineDistanceMeters(tech.location.coordinates, coords) : null;
-      const alertPayload = sanitizeBookingObject(
-        { ...formattedForOwner },
-        { _id: tech._id.toString(), role: 'technician' }
-      );
-      alertPayload.distanceMeters = dist;
-      io.to(`user_${tech._id.toString()}`).emit('new_job_alert', alertPayload);
-    }
-    const adminPayload = sanitizeBookingObject({ ...formattedForOwner }, { _id: 'admin', role: 'admin' });
-    io.to('role_admin').emit('booking_updated', adminPayload);
-  }
 
   return { booking: formattedForOwner, matchedTechniciansCount: targetTechs.length };
 }
@@ -500,8 +484,6 @@ router.patch('/:id/location-sharing', authenticate, requireRole('homeowner'), as
       booking.timeline.push({ label: 'Customer stopped live location sharing.' });
       await booking.save();
 
-      const io = req.app.get('io');
-      await emitBookingUpdate(io, booking._id);
       const formatted = await formatBookingForViewer(booking._id, req.user);
       return res.json({ booking: formatted });
     }
@@ -526,8 +508,6 @@ router.patch('/:id/location-sharing', authenticate, requireRole('homeowner'), as
     booking.timeline.push({ label: 'Customer explicitly enabled live location sharing for assigned worker.' });
     await booking.save();
 
-    const io = req.app.get('io');
-    await emitBookingUpdate(io, booking._id);
     const formatted = await formatBookingForViewer(booking._id, req.user);
     return res.json({ booking: formatted });
   } catch (err) {
@@ -572,15 +552,6 @@ router.patch('/:id/live-location', authenticate, requireRole('homeowner'), async
 
     req.user.location = { type: 'Point', coordinates: [lng, lat] };
     await req.user.save();
-
-    const io = req.app.get('io');
-    if (io && booking.technicianId) {
-      io.to(`user_${booking.technicianId.toString()}`).emit('user_location_update', {
-        bookingId: booking._id.toString(),
-        coordinates: [lng, lat],
-        updatedAt: booking.userLiveLocation.updatedAt,
-      });
-    }
 
     const formatted = await formatBookingForViewer(booking._id, req.user);
     return res.json({ booking: formatted });
@@ -643,15 +614,6 @@ router.patch('/:id/accept', authenticate, requireRole('technician'), async (req,
       });
     }
 
-    const io = req.app.get('io');
-    if (io) {
-      io.to(`trade_${req.user.tradeRole}`).emit('job_claimed', {
-        bookingId: updated._id.toString(),
-        claimedBy: req.user._id.toString(),
-      });
-      await emitBookingUpdate(io, updated._id);
-    }
-
     const formatted = await formatBookingForViewer(updated._id, req.user);
     return res.json({ booking: formatted });
   } catch (err) {
@@ -682,8 +644,6 @@ router.patch('/:id/reject', authenticate, requireRole('technician'), async (req,
     }
     await booking.save();
 
-    const io = req.app.get('io');
-    await emitBookingUpdate(io, booking._id);
     return res.json({ rejected: true, bookingId: booking._id });
   } catch (err) {
     return res.status(500).json({ message: 'Failed to reject job' });
@@ -716,8 +676,6 @@ router.patch('/:id/cancel', authenticate, requireRole('homeowner'), async (req, 
     booking.timeline.push({ label: `Cancelled by customer (${reason}) — escrow refunded & location sharing stopped` });
     await booking.save();
 
-    const io = req.app.get('io');
-    await emitBookingUpdate(io, booking._id);
     const formatted = await formatBookingForViewer(booking._id, req.user);
     return res.json({ booking: formatted });
   } catch (err) {
@@ -771,16 +729,6 @@ router.patch('/:id/arrive', authenticate, requireRole('technician'), async (req,
     });
     await booking.save();
 
-    const io = req.app.get('io');
-    if (io) {
-      io.to(`user_${booking.homeownerId.toString()}`).emit('location_update', {
-        bookingId: booking._id.toString(),
-        technicianId: req.user._id.toString(),
-        coordinates: techCoords,
-      });
-      await emitBookingUpdate(io, booking._id);
-    }
-
     const formatted = await formatBookingForViewer(booking._id, req.user);
     return res.json({ booking: formatted, distanceMeters });
   } catch (err) {
@@ -819,9 +767,6 @@ router.post(
       booking.timeline.push({ label: 'Before Photo uploaded — repair started' });
       await booking.save();
 
-      const io = req.app.get('io');
-      await emitBookingUpdate(io, booking._id);
-
       const formatted = await formatBookingForViewer(booking._id, req.user);
       return res.json({ booking: formatted });
     } catch (err) {
@@ -859,15 +804,6 @@ router.post('/:id/addon', authenticate, requireRole('technician'), async (req, r
     });
     await booking.save();
 
-    const io = req.app.get('io');
-    await emitBookingUpdate(io, booking._id);
-    if (io) {
-      io.to(`user_${booking.homeownerId.toString()}`).emit('addon_requested', {
-        bookingId: booking._id.toString(),
-        pendingAddOn: booking.pendingAddOn,
-      });
-    }
-
     const formatted = await formatBookingForViewer(booking._id, req.user);
     return res.json({ booking: formatted });
   } catch (err) {
@@ -900,15 +836,6 @@ router.post('/:id/propose-price', authenticate, requireRole('technician'), async
       label: `Worker proposed revised extra/custom charge: ${title} (₹${Math.round(price)})`,
     });
     await booking.save();
-
-    const io = req.app.get('io');
-    await emitBookingUpdate(io, booking._id);
-    if (io) {
-      io.to(`user_${booking.homeownerId.toString()}`).emit('addon_requested', {
-        bookingId: booking._id.toString(),
-        pendingAddOn: booking.pendingAddOn,
-      });
-    }
 
     const formatted = await formatBookingForViewer(booking._id, req.user);
     return res.json({ booking: formatted });
@@ -947,9 +874,6 @@ router.patch('/:id/addon-respond', authenticate, requireRole('homeowner'), async
     booking.pendingAddOn = null;
     booking.status = booking.beforePhotoUrl ? 'IN_PROGRESS' : 'ARRIVED';
     await booking.save();
-
-    const io = req.app.get('io');
-    await emitBookingUpdate(io, booking._id);
 
     const formatted = await formatBookingForViewer(booking._id, req.user);
     return res.json({ booking: formatted });
@@ -1013,8 +937,6 @@ router.post('/:id/verify-otp', authenticate, requireRole('technician'), async (r
     booking.timeline.push({ label: 'Customer 4-digit Start OTP verified — work is now In Progress' });
     await booking.save();
 
-    const io = req.app.get('io');
-    await emitBookingUpdate(io, booking._id);
     const formatted = await formatBookingForViewer(booking._id, req.user);
     return res.json({ booking: formatted });
   } catch (err) {
@@ -1062,8 +984,6 @@ router.post('/:id/collect-payment', authenticate, requireRole('technician'), asy
 
     await User.findByIdAndUpdate(req.user._id, { $inc: { completedJobsCount: 1 } });
 
-    const io = req.app.get('io');
-    await emitBookingUpdate(io, booking._id);
     const formatted = await formatBookingForViewer(booking._id, req.user);
     return res.json({ booking: formatted });
   } catch (err) {
@@ -1153,9 +1073,6 @@ router.post(
 
       await User.findByIdAndUpdate(req.user._id, { $inc: { completedJobsCount: 1 } });
 
-      const io = req.app.get('io');
-      await emitBookingUpdate(io, booking._id);
-
       const formatted = await formatBookingForViewer(booking._id, req.user);
       return res.json({ booking: formatted });
     } catch (err) {
@@ -1204,12 +1121,6 @@ router.post(
         label: 'Worker uploaded After Photo & reported Secret Code refusal — escalated to Manager',
       });
       await booking.save();
-
-      const io = req.app.get('io');
-      await emitBookingUpdate(io, booking._id);
-      if (io) {
-        io.to('role_admin').emit('dispute_raised', { bookingId: booking._id.toString() });
-      }
 
       const formatted = await formatBookingForViewer(booking._id, req.user);
       return res.json({ booking: formatted });
@@ -1262,9 +1173,6 @@ router.post('/:id/rate', authenticate, requireRole('homeowner'), async (req, res
       }
     }
 
-    const io = req.app.get('io');
-    await emitBookingUpdate(io, booking._id);
-
     const formatted = await formatBookingForViewer(booking._id, req.user);
     return res.json({ booking: formatted, quarantined: isRevengeRating });
   } catch (err) {
@@ -1302,14 +1210,219 @@ router.post('/:id/messages', authenticate, async (req, res) => {
     });
     await booking.save();
 
-    const io = req.app.get('io');
-    await emitBookingUpdate(io, booking._id);
-
     const formatted = await formatBookingForViewer(booking._id, req.user);
     return res.status(201).json({ booking: formatted });
   } catch (err) {
     console.error('[Message Error]', err);
     return res.status(500).json({ message: 'Failed to send message' });
+  }
+});
+
+const STATUS_ALIASES = {
+  CONFIRMED: 'REQUESTED',
+  REQUESTED: 'REQUESTED',
+  ASSIGNED: 'ASSIGNED',
+  ARRIVED: 'ARRIVED',
+  IN_PROGRESS: 'IN_PROGRESS',
+  'IN PROGRESS': 'IN_PROGRESS',
+  COMPLETED: 'COMPLETED',
+  CANCELLED: 'CANCELLED',
+};
+
+const PAYMENT_ALIASES = {
+  ONLINE_QR: 'ONLINE_QR',
+  'ONLINE QR': 'ONLINE_QR',
+  CASH: 'CASH',
+};
+
+// PATCH /api/bookings/:id — Unified REST booking status / technician / OTP / payment transition
+router.patch('/:id', authenticate, async (req, res) => {
+  try {
+    const booking = await Booking.findById(req.params.id).select('+otpHash +otpPlainForOwner');
+    if (!booking) return res.status(404).json({ message: 'Booking not found' });
+
+    const rawStatus = req.body?.status ? String(req.body.status).trim().toUpperCase() : '';
+    const nextStatus = rawStatus ? STATUS_ALIASES[rawStatus] : '';
+    if (rawStatus && !nextStatus) {
+      return res.status(400).json({ message: `Invalid booking status "${req.body.status}".` });
+    }
+
+    const uid = req.user._id.toString();
+    const isOwner = String(booking.homeownerId) === uid;
+    const isTech = req.user.role === 'technician';
+    const isAssignedTech = booking.technicianId && String(booking.technicianId) === uid;
+    const isAdmin = req.user.role === 'admin';
+
+    if (nextStatus === 'ASSIGNED' || (!nextStatus && req.body?.technicianId)) {
+      if (!isTech && !isAdmin) {
+        return res.status(403).json({ message: 'Only verified technicians or admin can assign jobs.' });
+      }
+      if (isTech && (!req.user.isVerified || !req.user.isOnline)) {
+        return res.status(400).json({ message: 'Verified online technician status required.' });
+      }
+      const targetTechId = req.body?.technicianId || req.user._id;
+      booking.technicianId = targetTechId;
+      booking.status = 'ASSIGNED';
+      booking.locationSharingActive = Boolean(booking.liveLocationConsent);
+      booking.timeline.push({ label: `Assigned to ${req.body?.technicianName || req.user.name}` });
+      await booking.save();
+      return res.json({ booking: await formatBookingForViewer(booking._id, req.user) });
+    }
+
+    if (nextStatus === 'ARRIVED') {
+      if (!isAssignedTech && !isAdmin) {
+        return res.status(403).json({ message: 'Only the assigned worker can mark arrival.' });
+      }
+      booking.status = 'ARRIVED';
+      booking.timeline.push({ label: 'Technician arrived at customer location' });
+      await booking.save();
+      return res.json({ booking: await formatBookingForViewer(booking._id, req.user) });
+    }
+
+    if (nextStatus === 'IN_PROGRESS') {
+      if (!isAssignedTech && !isAdmin) {
+        return res.status(403).json({ message: 'Only the assigned worker can verify OTP and start work.' });
+      }
+      if (!['ASSIGNED', 'ARRIVED'].includes(booking.status)) {
+        return res.status(400).json({ message: `Cannot transition to In Progress from ${booking.status}.` });
+      }
+      if (booking.otpInvalidated || !booking.otpHash) {
+        return res.status(400).json({ message: 'This booking OTP has already been verified or invalidated.' });
+      }
+      const otp = String(req.body?.otp || '').trim();
+      if (!/^\d{4}$/.test(otp)) {
+        return res.status(400).json({ message: 'Valid 4-digit Start OTP is required to begin work.' });
+      }
+      if (booking.otpAttempts >= 3) {
+        return res.status(429).json({ message: 'Maximum OTP attempts (3) reached.' });
+      }
+      if (
+        booking.otpLastAttemptAt &&
+        Date.now() - new Date(booking.otpLastAttemptAt).getTime() < OTP_ATTEMPT_COOLDOWN_MS
+      ) {
+        return res.status(429).json({ message: 'Too many rapid OTP attempts. Wait 3 seconds.' });
+      }
+      const isMatch = await bcrypt.compare(otp, booking.otpHash);
+      if (!isMatch) {
+        booking.otpAttempts += 1;
+        booking.otpLastAttemptAt = new Date();
+        await booking.save();
+        return res.status(400).json({
+          message: `Incorrect 4-digit Start OTP (${Math.max(0, 3 - booking.otpAttempts)} attempts remaining).`,
+        });
+      }
+      booking.otpVerified = true;
+      booking.otpVerifiedAt = new Date();
+      booking.otpInvalidated = true;
+      booking.otpHash = null;
+      booking.otpPlainForOwner = null;
+      booking.status = 'IN_PROGRESS';
+      booking.timeline.push({ label: 'Customer 4-digit Start OTP verified — work is now In Progress' });
+      await booking.save();
+      return res.json({ booking: await formatBookingForViewer(booking._id, req.user) });
+    }
+
+    if (nextStatus === 'COMPLETED') {
+      if (!isAssignedTech && !isAdmin) {
+        return res.status(403).json({ message: 'Only the assigned worker can complete this job.' });
+      }
+      if (booking.status !== 'IN_PROGRESS') {
+        return res.status(400).json({ message: `Cannot complete booking from status ${booking.status}.` });
+      }
+      const rawPay = String(req.body?.paymentMethod || '').trim().toUpperCase();
+      const paymentMethod = PAYMENT_ALIASES[rawPay];
+      if (!paymentMethod) {
+        return res.status(400).json({ message: 'Valid paymentMethod ("Online QR" or "Cash") is required.' });
+      }
+      booking.status = 'COMPLETED';
+      booking.completedAt = new Date();
+      booking.paymentMethod = paymentMethod;
+      booking.paymentStatus = paymentMethod === 'ONLINE_QR' ? 'PAID_ONLINE_QR' : 'PAID_CASH';
+      booking.otpPlainForOwner = null;
+      booking.otpHash = null;
+      booking.otpInvalidated = true;
+      booking.liveLocationConsent = false;
+      booking.locationSharingActive = false;
+      booking.userLiveLocation = undefined;
+      booking.timeline.push({
+        label:
+          paymentMethod === 'ONLINE_QR'
+            ? `Work finished — ₹${booking.totalAmount} settled via FixFlow Company UPI QR`
+            : `Work finished — ₹${booking.totalAmount} collected via Cash Payment`,
+      });
+      await booking.save();
+      if (booking.technicianId) {
+        await User.findByIdAndUpdate(booking.technicianId, { $inc: { completedJobsCount: 1 } });
+      }
+      return res.json({ booking: await formatBookingForViewer(booking._id, req.user) });
+    }
+
+    if (nextStatus === 'CANCELLED') {
+      if (!isOwner && !isAdmin) {
+        return res.status(403).json({ message: 'Only the booking owner can cancel this booking.' });
+      }
+      if (['COMPLETED', 'CANCELLED'].includes(booking.status)) {
+        return res.status(400).json({ message: `Booking is already ${booking.status.toLowerCase()}.` });
+      }
+      const reason = String(req.body?.reason || req.body?.cancellationReason || 'Cancelled by customer').trim();
+      booking.status = 'CANCELLED';
+      booking.paymentStatus = 'REFUNDED';
+      booking.cancelledAt = new Date();
+      booking.cancellationReason = reason;
+      booking.liveLocationConsent = false;
+      booking.locationSharingActive = false;
+      booking.userLiveLocation = undefined;
+      booking.otpPlainForOwner = null;
+      booking.otpHash = null;
+      booking.otpInvalidated = true;
+      booking.timeline.push({ label: `Cancelled (${reason}) — escrow refunded & location sharing stopped` });
+      await booking.save();
+      return res.json({ booking: await formatBookingForViewer(booking._id, req.user) });
+    }
+
+    return res.status(400).json({ message: 'No supported booking update fields provided.' });
+  } catch (err) {
+    console.error('[PATCH Booking Error]', err);
+    return res.status(500).json({ message: 'Failed to update booking' });
+  }
+});
+
+// DELETE /api/bookings/:id — Cancels/deletes a booking ONLY if status is before In Progress
+router.delete('/:id', authenticate, async (req, res) => {
+  try {
+    const booking = await Booking.findById(req.params.id);
+    if (!booking) return res.status(404).json({ message: 'Booking not found' });
+
+    const uid = req.user._id.toString();
+    if (String(booking.homeownerId) !== uid && req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Only the booking owner can cancel/delete this booking.' });
+    }
+
+    if (!['REQUESTED', 'ASSIGNED', 'ARRIVED'].includes(booking.status)) {
+      return res.status(400).json({
+        message: `Cannot cancel or delete booking once status is ${booking.status}.`,
+      });
+    }
+
+    const reason = String(req.body?.reason || req.query?.reason || 'Cancelled by customer').trim();
+    booking.status = 'CANCELLED';
+    booking.paymentStatus = 'REFUNDED';
+    booking.cancelledAt = new Date();
+    booking.cancellationReason = reason;
+    booking.liveLocationConsent = false;
+    booking.locationSharingActive = false;
+    booking.userLiveLocation = undefined;
+    booking.otpPlainForOwner = null;
+    booking.otpHash = null;
+    booking.otpInvalidated = true;
+    booking.timeline.push({ label: `Cancelled (${reason}) — escrow refunded & location sharing stopped` });
+    await booking.save();
+
+    const formatted = await formatBookingForViewer(booking._id, req.user);
+    return res.json({ deleted: true, booking: formatted });
+  } catch (err) {
+    console.error('[DELETE Booking Error]', err);
+    return res.status(500).json({ message: 'Failed to cancel booking' });
   }
 });
 

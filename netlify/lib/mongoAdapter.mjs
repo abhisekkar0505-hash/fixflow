@@ -290,6 +290,17 @@ export function sanitizeMongoBooking(rawObj, viewerUser) {
     delete obj.otpPlainForOwner;
   }
 
+  obj.bookingId = obj.bookingCode || String(obj._id || '');
+  obj.department = obj.tradeRole;
+  obj.serviceName = obj.isCustom ? obj.customTitle : obj.serviceId?.title || '';
+  obj.price = obj.totalAmount;
+  obj.technicianName = obj.technicianId?.name || obj.preferredTechnicianId?.name || null;
+  if (obj.otpPlainForOwner) {
+    obj.startOtp = obj.otpPlainForOwner;
+  } else {
+    delete obj.startOtp;
+  }
+
   if (!isOwner && obj.homeownerId && typeof obj.homeownerId === 'object') {
     const cleanOwner = { ...obj.homeownerId };
     delete cleanOwner.location;

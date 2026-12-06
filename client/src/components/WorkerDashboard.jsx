@@ -236,9 +236,9 @@ export default function WorkerDashboard({
     setBusyId(bookingId);
     setOtpErrors((prev) => ({ ...prev, [bookingId]: '' }));
     try {
-      await apiRequest(`/api/bookings/${bookingId}/verify-otp`, {
-        method: 'POST',
-        body: { otp },
+      await apiRequest(`/api/bookings/${bookingId}`, {
+        method: 'PATCH',
+        body: { status: 'IN_PROGRESS', otp },
       });
       setOtpInputs((prev) => ({ ...prev, [bookingId]: '' }));
       await onBookingsRefresh();
@@ -255,9 +255,9 @@ export default function WorkerDashboard({
   async function handleCollectPayment(booking, paymentMethod) {
     setBusyId(booking._id);
     try {
-      await apiRequest(`/api/bookings/${booking._id}/collect-payment`, {
-        method: 'POST',
-        body: { paymentMethod },
+      await apiRequest(`/api/bookings/${booking._id}`, {
+        method: 'PATCH',
+        body: { status: 'COMPLETED', paymentMethod },
       });
       setPaymentModalBooking(null);
       const meRes = await apiRequest('/api/auth/me');

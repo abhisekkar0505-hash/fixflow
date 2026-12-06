@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { io } from 'socket.io-client';
 import { CheckCircle2, AlertCircle, Info } from 'lucide-react';
 import {
   apiRequest,
@@ -70,10 +69,9 @@ export default function App() {
   const [authDefaultRole, setAuthDefaultRole] = useState('homeowner');
   // Never show blocking welcome/role/location popups on initial page entry
   const [roleGateOpen, setRoleGateOpen] = useState(false);
-  const [socketConnected, setSocketConnected] = useState(false);
+  const [liveSyncActive, setLiveSyncActive] = useState(true);
   const [toasts, setToasts] = useState([]);
 
-  const socketRef = useRef(null);
   const userRef = useRef(null);
   userRef.current = user;
   const currentPathRef = useRef(currentPath);
@@ -192,185 +190,45 @@ export default function App() {
     };
   }, [applySession, loadServices, notify, refreshRoleData]);
 
-  // Real-Time Socket.io Sync (with automatic Live Cloud Polling fallback on Netlify Serverless)
+  // Clean HTTP REST Polling (every 3 seconds) with proper clearInterval cleanup & graceful error fallback
   useEffect(() => {
     if (!user?._id) return;
-    const token = getStoredToken();
-    let pollTimer = null;
     let stopped = false;
 
-    const startCloudPolling = () => {
-      if (pollTimer || stopped) return;
-      setSocketConnected(true);
-      pollTimer = setInterval(async () => {
-        if (stopped || document.hidden) return;
-        const cur = userRef.current;
-        if (!cur) return;
-        try {
-          await refreshRoleData(cur);
-          if (cur.role === 'technician' && !cur.isVerified) {
-            const meRes = await apiRequest('/api/auth/me');
-            if (meRes.user && meRes.user.isVerified && !cur.isVerified) {
-              setUser(meRes.user);
-              userRef.current = meRes.user;
-              notify('Your KYC has been approved by the Manager! Live job alerts unlocked.');
-            }
-          }
-        } catch {
-          // ignore transient poll failures
-        }
-      }, 3000);
-    };
-
-    const socket = io({
-      auth: { token },
-      transports: ['websocket', 'polling'],
-      reconnectionAttempts: 2,
-      timeout: 4000,
-    });
-    socketRef.current = socket;
-
-    socket.on('user_location_update', (payload) => {
-      if (!payload?.bookingId || !payload?.userLiveLocation) return;
-      setBookings((prev) => {
-        const next = prev.map((b) =>
-          b._id === payload.bookingId ? { ...b, userLiveLocation: payload.userLiveLocation } : b
-        );
-        saveStoredBookings(next);
-        return next;
-      });
-      setAssignedBookings((prev) =>
-        prev.map((b) =>
-          b._id === payload.bookingId ? { ...b, userLiveLocation: payload.userLiveLocation } : b
-        )
-      );
-    });
-
-    socket.on('connect', () => setSocketConnected(true));
-    socket.on('disconnect', () => setSocketConnected(false));
-    socket.on('connect_error', () => {
-      socket.disconnect();
-      startCloudPolling();
-    });
-
-    socket.on('booking_updated', (updatedBooking) => {
+    const syncOnce = async () => {
+      if (stopped || document.hidden) return;
       const cur = userRef.current;
       if (!cur) return;
-      if (cur.role === 'homeowner') {
-        setBookings((prev) => {
-          const exists = prev.some((b) => b._id === updatedBooking._id);
-          const next = exists
-            ? prev.map((b) => (b._id === updatedBooking._id ? updatedBooking : b))
-            : [updatedBooking, ...prev];
-          saveStoredBookings(next);
-          return next;
-        });
-      } else if (cur.role === 'technician') {
-        setAssignedBookings((prev) => {
-          const exists = prev.some((b) => b._id === updatedBooking._id);
-          if (exists) return prev.map((b) => (b._id === updatedBooking._id ? updatedBooking : b));
-          return [updatedBooking, ...prev];
-        });
-      } else if (cur.role === 'admin') {
-        refreshRoleData(cur);
-      }
-    });
-
-    socket.on('new_job_alert', (job) => {
-      if (userRef.current?.role === 'technician') {
-        setAvailableJobs((prev) => {
-          if (prev.some((j) => j._id === job._id)) return prev;
-          return [job, ...prev];
-        });
-        notify(`New ${job.serviceId?.title || 'repair'} alert near ${job.serviceLocation?.address}!`);
-      }
-    });
-
-    socket.on('job_claimed', ({ bookingId }) => {
-      if (userRef.current?.role === 'technician') {
-        setAvailableJobs((prev) => prev.filter((j) => j._id !== bookingId));
-      }
-    });
-
-    socket.on('location_update', ({ bookingId, coordinates }) => {
-      if (userRef.current?.role === 'homeowner') {
-        setBookings((prev) =>
-          prev.map((b) => {
-            if (b._id !== bookingId || !b.technicianId) return b;
-            return {
-              ...b,
-              technicianId: {
-                ...b.technicianId,
-                location: { type: 'Point', coordinates },
-              },
-            };
-          })
-        );
-      }
-    });
-
-    socket.on('addon_requested', ({ pendingAddOn }) => {
-      if (userRef.current?.role === 'homeowner' && pendingAddOn) {
-        notify(`Worker requested spare part: ${pendingAddOn.name} (₹${pendingAddOn.price})`, 'warning');
-      }
-    });
-
-    socket.on('dispute_raised', () => {
-      if (userRef.current?.role === 'admin') {
-        notify('New Secret Code / Scope Dispute escalated for photo audit!', 'warning');
-        refreshRoleData(userRef.current);
-      }
-    });
-
-    socket.on('admin_kyc_update', () => {
-      if (userRef.current?.role === 'admin') {
-        refreshRoleData(userRef.current);
-      }
-    });
-
-    socket.on('user_updated', (updatedUser) => {
-      if (userRef.current?._id === updatedUser._id) {
-        setUser(updatedUser);
-        userRef.current = updatedUser;
-        refreshRoleData(updatedUser);
-        if (updatedUser.isVerified) {
-          notify('Your KYC has been approved by the Manager! Live job alerts unlocked.');
-        }
-      }
-    });
-
-    socket.on('demo_reset', async () => {
       try {
-        const curEmail = userRef.current?.email || 'homeowner@fixflow.in';
-        const fallbackEmail = [
-          'homeowner@fixflow.in',
-          'homeowner2@fixflow.in',
-          'plumber@fixflow.in',
-          'electrician@fixflow.in',
-          'appliance@fixflow.in',
-          'cleaning@fixflow.in',
-          'carpenter@fixflow.in',
-          'admin@fixflow.in',
-        ].includes(curEmail)
-          ? curEmail
-          : 'homeowner@fixflow.in';
-        const res = await apiRequest('/api/demo/quick-login', {
-          method: 'POST',
-          body: { email: fallbackEmail },
-        });
-        await applySession(res);
+        await refreshRoleData(cur);
+        if (!stopped) setLiveSyncActive(true);
+        if (cur.role === 'technician' && !cur.isVerified) {
+          const meRes = await apiRequest('/api/auth/me');
+          if (!stopped && meRes.user && meRes.user.isVerified && !cur.isVerified) {
+            setUser(meRes.user);
+            userRef.current = meRes.user;
+            notify('Your KYC has been approved by the Manager! Live job alerts unlocked.');
+          }
+        }
       } catch {
-        // ignore
+        // Graceful fallback during transient network delays so UI never crashes
+        if (!stopped) setLiveSyncActive(false);
       }
-    });
+    };
+
+    const pollTimer = setInterval(syncOnce, 3000);
+    const handleVisibility = () => {
+      if (!document.hidden) syncOnce();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       stopped = true;
-      if (pollTimer) clearInterval(pollTimer);
-      socket.disconnect();
-      setSocketConnected(false);
+      clearInterval(pollTimer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      setLiveSyncActive(false);
     };
-  }, [user?._id, applySession, notify, refreshRoleData]);
+  }, [user?._id, notify, refreshRoleData]);
 
   async function handleQuickSwitch(email, { stayOnPage = false } = {}) {
     setSwitchingEmail(email);
@@ -422,10 +280,16 @@ export default function App() {
     const cleanReason = String(reason || 'Cancelled by customer').trim();
     let updatedFromServer = null;
     if (targetBooking?._id) {
-      const res = await apiRequest(`/api/bookings/${targetBooking._id}/cancel`, {
-        method: 'PATCH',
-        body: { reason: cleanReason },
-      });
+      const canUseDelete = ['REQUESTED', 'ASSIGNED', 'ARRIVED'].includes(targetBooking.status);
+      const res = canUseDelete
+        ? await apiRequest(`/api/bookings/${targetBooking._id}`, {
+            method: 'DELETE',
+            body: { reason: cleanReason },
+          })
+        : await apiRequest(`/api/bookings/${targetBooking._id}`, {
+            method: 'PATCH',
+            body: { status: 'CANCELLED', reason: cleanReason },
+          });
       updatedFromServer = res.booking;
     }
 
@@ -810,7 +674,7 @@ export default function App() {
         onResetDemo={handleResetDemo}
         switchingEmail={switchingEmail}
         resetting={resetting}
-        socketConnected={socketConnected}
+        liveSyncActive={liveSyncActive}
       />
 
       <SiteNavbar

@@ -92,7 +92,7 @@ export default function HowItWorksPage({ tradeRules, onNavigate }) {
 
       {/* STATE MACHINE PIPELINE */}
       <section className="rounded-3xl border border-[#E5E2DA] bg-white p-6 shadow-sm md:p-8">
-        <h2 className="text-xl font-black text-ink">Controlled Booking State Machine (Real-Time Socket.io)</h2>
+        <h2 className="text-xl font-black text-ink">Controlled Booking State Machine (HTTP REST &amp; Live Polling)</h2>
         <p className="mt-1 text-xs text-slate-500">
           Every transition is enforced by backend validation and broadcast immediately to Customer, Worker, and Manager screens.
         </p>
@@ -200,7 +200,7 @@ export default function HowItWorksPage({ tradeRules, onNavigate }) {
           { icon: Lock, title: 'JWT & Bcrypt Security', desc: '4-digit OTP is bcrypt-hashed in DB; plain OTP is sent only to the booking owner.' },
           { icon: MapPin, title: 'MongoDB 2dsphere Geo', desc: 'Strict [lng, lat] indexing powers 15km Geo-Radar matching & 100m Haversine arrival checks.' },
           { icon: Camera, title: 'Multer Disk Photo Vault', desc: 'Before/After proof images saved permanently to /server/uploads with URLs in MongoDB.' },
-          { icon: KeyRound, title: 'Real-Time Socket.io', desc: 'Zero-refresh live updates across Customer, Worker, and Manager screens on port 5000.' },
+          { icon: KeyRound, title: 'HTTP REST + 3s Polling', desc: 'Standard GET, POST, PATCH, and DELETE REST endpoints synced live across Customer and Worker views.' },
         ].map((item) => {
           const Icon = item.icon;
           return (

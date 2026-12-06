@@ -808,6 +808,17 @@ function populateBooking(booking, db, viewerUser) {
     delete out.otpPlainForOwner;
   }
 
+  out.bookingId = out.bookingCode || String(out._id || '');
+  out.department = out.tradeRole;
+  out.serviceName = out.isCustom ? out.customTitle : service?.title || '';
+  out.price = out.totalAmount;
+  out.technicianName = technician?.name || preferredTech?.name || null;
+  if (out.otpPlainForOwner) {
+    out.startOtp = out.otpPlainForOwner;
+  } else {
+    delete out.startOtp;
+  }
+
   if (!canSeeLiveLocation) {
     out.userLiveLocation = null;
     if (!isOwner && !isAssignedTech && !isAdmin && out.serviceLocation) {
@@ -825,10 +836,16 @@ function populateBooking(booking, db, viewerUser) {
   return out;
 }
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
+
 function json(data, status = 200) {
   return Response.json(data, {
     status,
-    headers: { 'Cache-Control': 'no-store' },
+    headers: { 'Cache-Control': 'no-store', ...CORS_HEADERS },
   });
 }
 
@@ -854,6 +871,10 @@ export default async (req) => {
     const url = new URL(req.url);
     const pathname = url.pathname;
     const method = req.method.toUpperCase();
+
+    if (method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
 
     // Serve uploaded Before/After photos from Netlify Blobs
     if (method === 'GET' && pathname.startsWith('/uploads/')) {
@@ -2375,6 +2396,171 @@ export default async (req) => {
           if (tech) tech.completedJobsCount = (tech.completedJobsCount || 0) + 1;
         }
         return { booking: populateBooking(booking, db, user) };
+      });
+      if (res.abort) return json({ message: res.message }, res.status);
+      return json({ booking: res.booking });
+    }
+
+    // Unified REST routes: PATCH /api/bookings/:id and DELETE /api/bookings/:id (Blobs fallback)
+    const restBookingMatch = pathname.match(/^\/api\/bookings\/([^/]+)$/);
+    if (restBookingMatch && (method === 'PATCH' || method === 'DELETE')) {
+      const targetId = restBookingMatch[1];
+      if (method === 'DELETE') {
+        const body = await req.json().catch(() => ({}));
+        const reason = String(body?.reason || url.searchParams.get('reason') || 'Cancelled by customer').trim();
+        const res = await mutateDb((db) => {
+          const user = getAuthUser(req, db);
+          if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+          const booking = db.bookings.find((b) => b._id === targetId);
+          if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+          if (booking.homeownerId !== user._id && user.role !== 'admin') {
+            return { abort: true, status: 403, message: 'Only the booking owner can cancel/delete this booking.' };
+          }
+          if (!['REQUESTED', 'ASSIGNED', 'ARRIVED'].includes(booking.status)) {
+            return {
+              abort: true,
+              status: 400,
+              message: `Cannot cancel or delete booking once status is ${booking.status}.`,
+            };
+          }
+          const now = new Date().toISOString();
+          booking.status = 'CANCELLED';
+          booking.paymentStatus = 'REFUNDED';
+          booking.cancelledAt = now;
+          booking.cancellationReason = reason;
+          booking.liveLocationConsent = false;
+          booking.locationSharingActive = false;
+          booking.userLiveLocation = null;
+          booking.otpHash = null;
+          booking.otpPlainForOwner = null;
+          booking.otpInvalidated = true;
+          booking.timeline.push({
+            label: `Cancelled (${reason}) — escrow refunded & location sharing stopped`,
+            at: now,
+          });
+          return { booking: populateBooking(booking, db, user) };
+        });
+        if (res.abort) return json({ message: res.message }, res.status);
+        return json({ deleted: true, booking: res.booking });
+      }
+
+      const body = await req.json().catch(() => ({}));
+      const STATUS_ALIASES = {
+        CONFIRMED: 'REQUESTED',
+        REQUESTED: 'REQUESTED',
+        ASSIGNED: 'ASSIGNED',
+        ARRIVED: 'ARRIVED',
+        IN_PROGRESS: 'IN_PROGRESS',
+        'IN PROGRESS': 'IN_PROGRESS',
+        COMPLETED: 'COMPLETED',
+        CANCELLED: 'CANCELLED',
+      };
+      const PAYMENT_ALIASES = {
+        ONLINE_QR: 'ONLINE_QR',
+        'ONLINE QR': 'ONLINE_QR',
+        CASH: 'CASH',
+      };
+      const rawStatus = body?.status ? String(body.status).trim().toUpperCase() : '';
+      const nextStatus = rawStatus ? STATUS_ALIASES[rawStatus] : '';
+      if (rawStatus && !nextStatus) {
+        return json({ message: `Invalid booking status "${body.status}".` }, 400);
+      }
+      const res = await mutateDb(async (db) => {
+        const user = getAuthUser(req, db);
+        if (!user) return { abort: true, status: 401, message: 'Authentication required' };
+        const booking = db.bookings.find((b) => b._id === targetId);
+        if (!booking) return { abort: true, status: 404, message: 'Booking not found' };
+        const isOwner = booking.homeownerId === user._id;
+        const isTech = user.role === 'technician';
+        const isAssignedTech = booking.technicianId === user._id;
+        const isAdmin = user.role === 'admin';
+        const now = new Date().toISOString();
+
+        if (nextStatus === 'ASSIGNED' || (!nextStatus && body?.technicianId)) {
+          if (!isTech && !isAdmin) return { abort: true, status: 403, message: 'Technicians or admin only.' };
+          booking.technicianId = body?.technicianId || user._id;
+          booking.status = 'ASSIGNED';
+          booking.locationSharingActive = Boolean(booking.liveLocationConsent);
+          booking.timeline.push({ label: `Assigned to ${body?.technicianName || user.name}`, at: now });
+          return { booking: populateBooking(booking, db, user) };
+        }
+        if (nextStatus === 'ARRIVED') {
+          if (!isAssignedTech && !isAdmin) return { abort: true, status: 403, message: 'Assigned worker only.' };
+          booking.status = 'ARRIVED';
+          booking.timeline.push({ label: 'Technician arrived at customer location', at: now });
+          return { booking: populateBooking(booking, db, user) };
+        }
+        if (nextStatus === 'IN_PROGRESS') {
+          if (!isAssignedTech && !isAdmin) return { abort: true, status: 403, message: 'Assigned worker only.' };
+          if (!['ASSIGNED', 'ARRIVED'].includes(booking.status)) {
+            return { abort: true, status: 400, message: `Cannot transition to In Progress from ${booking.status}.` };
+          }
+          if (booking.otpInvalidated || !booking.otpHash) {
+            return { abort: true, status: 400, message: 'OTP already verified or invalidated.' };
+          }
+          const otp = String(body?.otp || '').trim();
+          if (!/^\d{4}$/.test(otp)) {
+            return { abort: true, status: 400, message: 'Valid 4-digit Start OTP is required.' };
+          }
+          if ((booking.otpAttempts || 0) >= 3) {
+            return { abort: true, status: 429, message: 'Maximum OTP attempts (3) reached.' };
+          }
+          const ok = await bcrypt.compare(otp, booking.otpHash);
+          if (!ok) {
+            booking.otpAttempts = (booking.otpAttempts || 0) + 1;
+            return { abort: true, status: 400, message: 'Incorrect 4-digit Start OTP.' };
+          }
+          booking.otpVerified = true;
+          booking.otpVerifiedAt = now;
+          booking.otpInvalidated = true;
+          booking.otpHash = null;
+          booking.otpPlainForOwner = null;
+          booking.status = 'IN_PROGRESS';
+          booking.timeline.push({ label: 'Customer 4-digit Start OTP verified — work is now In Progress', at: now });
+          return { booking: populateBooking(booking, db, user) };
+        }
+        if (nextStatus === 'COMPLETED') {
+          if (!isAssignedTech && !isAdmin) return { abort: true, status: 403, message: 'Assigned worker only.' };
+          if (booking.status !== 'IN_PROGRESS') {
+            return { abort: true, status: 400, message: `Cannot complete from ${booking.status}.` };
+          }
+          const rawPay = String(body?.paymentMethod || '').trim().toUpperCase();
+          const paymentMethod = PAYMENT_ALIASES[rawPay];
+          if (!paymentMethod) {
+            return { abort: true, status: 400, message: 'Valid paymentMethod ("Online QR" or "Cash") is required.' };
+          }
+          booking.status = 'COMPLETED';
+          booking.completedAt = now;
+          booking.paymentMethod = paymentMethod;
+          booking.paymentStatus = paymentMethod === 'ONLINE_QR' ? 'PAID_ONLINE_QR' : 'PAID_CASH';
+          booking.otpPlainForOwner = null;
+          booking.otpHash = null;
+          booking.otpInvalidated = true;
+          booking.liveLocationConsent = false;
+          booking.locationSharingActive = false;
+          booking.userLiveLocation = null;
+          booking.timeline.push({ label: `Work finished — ₹${booking.totalAmount} settled (${paymentMethod})`, at: now });
+          const tech = db.users.find((u) => u._id === booking.technicianId);
+          if (tech) tech.completedJobsCount = (tech.completedJobsCount || 0) + 1;
+          return { booking: populateBooking(booking, db, user) };
+        }
+        if (nextStatus === 'CANCELLED') {
+          if (!isOwner && !isAdmin) return { abort: true, status: 403, message: 'Booking owner only.' };
+          const reason = String(body?.reason || body?.cancellationReason || 'Cancelled by customer').trim();
+          booking.status = 'CANCELLED';
+          booking.paymentStatus = 'REFUNDED';
+          booking.cancelledAt = now;
+          booking.cancellationReason = reason;
+          booking.liveLocationConsent = false;
+          booking.locationSharingActive = false;
+          booking.userLiveLocation = null;
+          booking.otpPlainForOwner = null;
+          booking.otpHash = null;
+          booking.otpInvalidated = true;
+          booking.timeline.push({ label: `Cancelled (${reason})`, at: now });
+          return { booking: populateBooking(booking, db, user) };
+        }
+        return { abort: true, status: 400, message: 'No supported booking update fields provided.' };
       });
       if (res.abort) return json({ message: res.message }, res.status);
       return json({ booking: res.booking });

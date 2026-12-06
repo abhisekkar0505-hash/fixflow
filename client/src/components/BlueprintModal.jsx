@@ -17,7 +17,7 @@ export default function BlueprintModal({ open, onClose }) {
       title: '2. In-App Capped Spare Parts Card',
       problem: 'Workers ask for random cash for spare parts mid-repair, causing doorstep arguments.',
       solution:
-        'Workers can only select parts from an Admin-capped ₹ price list inside the app. Customers receive an instant Socket.io pop-up to Approve or Reject before any amount is added to escrow.',
+        'Workers can only select parts from an Admin-capped ₹ price list inside the app. Customers receive a live HTTP REST approval prompt to Approve or Reject before any amount is added to escrow.',
     },
     {
       icon: MapPin,
@@ -70,7 +70,7 @@ export default function BlueprintModal({ open, onClose }) {
               How FixFlow Solves Real-World Home Repair Friction
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Built by Abhisek Kar, Arni Dubey & Divyanshu Banga • Real-Time Socket.io + MongoDB 2dsphere + Escrow State Machine
+              Built by Abhisek Kar, Arni Dubey & Divyanshu Banga • HTTP REST Polling + MongoDB 2dsphere + Escrow State Machine
             </p>
           </div>
           <button

@@ -27,13 +27,9 @@ router.post('/quick-login', async (req, res) => {
 });
 
 // POST /api/demo/reset
-router.post('/reset', async (req, res) => {
+router.post('/reset', async (_req, res) => {
   try {
     const result = await runSeed({ silent: true });
-    const io = req.app.get('io');
-    if (io) {
-      io.emit('demo_reset', { at: Date.now() });
-    }
     return res.json({ message: 'Demo data reset to clean Jaipur seed state.', ...result });
   } catch (err) {
     console.error('[Demo Reset Error]', err);

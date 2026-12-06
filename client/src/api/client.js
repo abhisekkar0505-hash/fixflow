@@ -1,6 +1,6 @@
 const TOKEN_KEY = 'fixflow_jwt_token';
 const SYNC_STORAGE_KEY = 'fixflow_cross_tab_sync';
-export const API_BASE = '';
+export const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 
 export function getStoredToken() {
   return localStorage.getItem(TOKEN_KEY) || '';
@@ -73,7 +73,8 @@ export async function apiRequest(path, { method = 'GET', body, isFormData = fals
     headers['Content-Type'] = 'application/json';
   }
 
-  const res = await fetch(path, {
+  const targetUrl = path.startsWith('http') ? path : `${API_BASE}${path}`;
+  const res = await fetch(targetUrl, {
     method,
     headers,
     body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),

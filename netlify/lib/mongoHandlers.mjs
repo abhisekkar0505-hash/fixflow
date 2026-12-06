@@ -33,8 +33,17 @@ async function generateUniqueActiveOtp() {
   return String(crypto.randomInt(1000, 10000));
 }
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
+
 function json(data, status = 200) {
-  return Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
+  return Response.json(data, {
+    status,
+    headers: { 'Cache-Control': 'no-store', ...CORS_HEADERS },
+  });
 }
 
 function sanitizeUser(doc) {
@@ -1297,6 +1306,203 @@ export async function handleMongoRoute({
       await User.findByIdAndUpdate(booking.technicianId, { $inc: { completedJobsCount: 1 } });
     }
     return json({ booking: await formatMongoBooking(booking._id, user) });
+  }
+
+  // Unified REST routes: PATCH /api/bookings/:id and DELETE /api/bookings/:id
+  const restBookingMatch = pathname.match(/^\/api\/bookings\/([^/]+)$/);
+  if (restBookingMatch && (method === 'PATCH' || method === 'DELETE')) {
+    const user = await getAuthUser(req, jwtSecret);
+    if (!user) return json({ message: 'Authentication required' }, 401);
+    const targetId = restBookingMatch[1];
+
+    if (method === 'DELETE') {
+      const booking = await Booking.findById(targetId);
+      if (!booking) return json({ message: 'Booking not found' }, 404);
+      if (String(booking.homeownerId) !== user._id.toString() && user.role !== 'admin') {
+        return json({ message: 'Only the booking owner can cancel/delete this booking.' }, 403);
+      }
+      if (!['REQUESTED', 'ASSIGNED', 'ARRIVED'].includes(booking.status)) {
+        return json(
+          { message: `Cannot cancel or delete booking once status is ${booking.status}.` },
+          400
+        );
+      }
+      const body = await req.json().catch(() => ({}));
+      const reason = String(body?.reason || url.searchParams.get('reason') || 'Cancelled by customer').trim();
+      booking.status = 'CANCELLED';
+      booking.paymentStatus = 'REFUNDED';
+      booking.cancelledAt = new Date();
+      booking.cancellationReason = reason;
+      booking.liveLocationConsent = false;
+      booking.locationSharingActive = false;
+      booking.userLiveLocation = undefined;
+      booking.otpPlainForOwner = null;
+      booking.otpHash = null;
+      booking.otpInvalidated = true;
+      booking.timeline.push({ label: `Cancelled (${reason}) — escrow refunded & location sharing stopped` });
+      await booking.save();
+      return json({ deleted: true, booking: await formatMongoBooking(booking._id, user) });
+    }
+
+    // PATCH /api/bookings/:id
+    const booking = await Booking.findById(targetId).select('+otpHash +otpPlainForOwner');
+    if (!booking) return json({ message: 'Booking not found' }, 404);
+    const body = await req.json().catch(() => ({}));
+    const STATUS_ALIASES = {
+      CONFIRMED: 'REQUESTED',
+      REQUESTED: 'REQUESTED',
+      ASSIGNED: 'ASSIGNED',
+      ARRIVED: 'ARRIVED',
+      IN_PROGRESS: 'IN_PROGRESS',
+      'IN PROGRESS': 'IN_PROGRESS',
+      COMPLETED: 'COMPLETED',
+      CANCELLED: 'CANCELLED',
+    };
+    const PAYMENT_ALIASES = {
+      ONLINE_QR: 'ONLINE_QR',
+      'ONLINE QR': 'ONLINE_QR',
+      CASH: 'CASH',
+    };
+    const rawStatus = body?.status ? String(body.status).trim().toUpperCase() : '';
+    const nextStatus = rawStatus ? STATUS_ALIASES[rawStatus] : '';
+    if (rawStatus && !nextStatus) {
+      return json({ message: `Invalid booking status "${body.status}".` }, 400);
+    }
+
+    const uid = user._id.toString();
+    const isOwner = String(booking.homeownerId) === uid;
+    const isTech = user.role === 'technician';
+    const isAssignedTech = booking.technicianId && String(booking.technicianId) === uid;
+    const isAdmin = user.role === 'admin';
+
+    if (nextStatus === 'ASSIGNED' || (!nextStatus && body?.technicianId)) {
+      if (!isTech && !isAdmin) {
+        return json({ message: 'Only verified technicians or admin can assign jobs.' }, 403);
+      }
+      if (isTech && (!user.isVerified || !user.isOnline)) {
+        return json({ message: 'Verified online technician status required.' }, 400);
+      }
+      booking.technicianId = body?.technicianId || user._id;
+      booking.status = 'ASSIGNED';
+      booking.locationSharingActive = Boolean(booking.liveLocationConsent);
+      booking.timeline.push({ label: `Assigned to ${body?.technicianName || user.name}` });
+      await booking.save();
+      return json({ booking: await formatMongoBooking(booking._id, user) });
+    }
+
+    if (nextStatus === 'ARRIVED') {
+      if (!isAssignedTech && !isAdmin) {
+        return json({ message: 'Only the assigned worker can mark arrival.' }, 403);
+      }
+      booking.status = 'ARRIVED';
+      booking.timeline.push({ label: 'Technician arrived at customer location' });
+      await booking.save();
+      return json({ booking: await formatMongoBooking(booking._id, user) });
+    }
+
+    if (nextStatus === 'IN_PROGRESS') {
+      if (!isAssignedTech && !isAdmin) {
+        return json({ message: 'Only the assigned worker can verify OTP and start work.' }, 403);
+      }
+      if (!['ASSIGNED', 'ARRIVED'].includes(booking.status)) {
+        return json({ message: `Cannot transition to In Progress from ${booking.status}.` }, 400);
+      }
+      if (booking.otpInvalidated || !booking.otpHash) {
+        return json({ message: 'This booking OTP has already been verified or invalidated.' }, 400);
+      }
+      const otp = String(body?.otp || '').trim();
+      if (!/^\d{4}$/.test(otp)) {
+        return json({ message: 'Valid 4-digit Start OTP is required to begin work.' }, 400);
+      }
+      if (booking.otpAttempts >= 3) {
+        return json({ message: 'Maximum OTP attempts (3) reached.' }, 429);
+      }
+      if (
+        booking.otpLastAttemptAt &&
+        Date.now() - new Date(booking.otpLastAttemptAt).getTime() < OTP_ATTEMPT_COOLDOWN_MS
+      ) {
+        return json({ message: 'Too many rapid OTP attempts. Wait 3 seconds.' }, 429);
+      }
+      const isMatch = await bcrypt.compare(otp, booking.otpHash);
+      if (!isMatch) {
+        booking.otpAttempts += 1;
+        booking.otpLastAttemptAt = new Date();
+        await booking.save();
+        return json(
+          { message: `Incorrect 4-digit Start OTP (${Math.max(0, 3 - booking.otpAttempts)} attempts remaining).` },
+          400
+        );
+      }
+      booking.otpVerified = true;
+      booking.otpVerifiedAt = new Date();
+      booking.otpInvalidated = true;
+      booking.otpHash = null;
+      booking.otpPlainForOwner = null;
+      booking.status = 'IN_PROGRESS';
+      booking.timeline.push({ label: 'Customer 4-digit Start OTP verified — work is now In Progress' });
+      await booking.save();
+      return json({ booking: await formatMongoBooking(booking._id, user) });
+    }
+
+    if (nextStatus === 'COMPLETED') {
+      if (!isAssignedTech && !isAdmin) {
+        return json({ message: 'Only the assigned worker can complete this job.' }, 403);
+      }
+      if (booking.status !== 'IN_PROGRESS') {
+        return json({ message: `Cannot complete booking from status ${booking.status}.` }, 400);
+      }
+      const rawPay = String(body?.paymentMethod || '').trim().toUpperCase();
+      const paymentMethod = PAYMENT_ALIASES[rawPay];
+      if (!paymentMethod) {
+        return json({ message: 'Valid paymentMethod ("Online QR" or "Cash") is required.' }, 400);
+      }
+      booking.status = 'COMPLETED';
+      booking.completedAt = new Date();
+      booking.paymentMethod = paymentMethod;
+      booking.paymentStatus = paymentMethod === 'ONLINE_QR' ? 'PAID_ONLINE_QR' : 'PAID_CASH';
+      booking.otpPlainForOwner = null;
+      booking.otpHash = null;
+      booking.otpInvalidated = true;
+      booking.liveLocationConsent = false;
+      booking.locationSharingActive = false;
+      booking.userLiveLocation = undefined;
+      booking.timeline.push({
+        label:
+          paymentMethod === 'ONLINE_QR'
+            ? `Work finished — ₹${booking.totalAmount} settled via FixFlow Company UPI QR`
+            : `Work finished — ₹${booking.totalAmount} collected via Cash Payment`,
+      });
+      await booking.save();
+      if (booking.technicianId) {
+        await User.findByIdAndUpdate(booking.technicianId, { $inc: { completedJobsCount: 1 } });
+      }
+      return json({ booking: await formatMongoBooking(booking._id, user) });
+    }
+
+    if (nextStatus === 'CANCELLED') {
+      if (!isOwner && !isAdmin) {
+        return json({ message: 'Only the booking owner can cancel this booking.' }, 403);
+      }
+      if (['COMPLETED', 'CANCELLED'].includes(booking.status)) {
+        return json({ message: `Booking is already ${booking.status.toLowerCase()}.` }, 400);
+      }
+      const reason = String(body?.reason || body?.cancellationReason || 'Cancelled by customer').trim();
+      booking.status = 'CANCELLED';
+      booking.paymentStatus = 'REFUNDED';
+      booking.cancelledAt = new Date();
+      booking.cancellationReason = reason;
+      booking.liveLocationConsent = false;
+      booking.locationSharingActive = false;
+      booking.userLiveLocation = undefined;
+      booking.otpPlainForOwner = null;
+      booking.otpHash = null;
+      booking.otpInvalidated = true;
+      booking.timeline.push({ label: `Cancelled (${reason}) — escrow refunded & location sharing stopped` });
+      await booking.save();
+      return json({ booking: await formatMongoBooking(booking._id, user) });
+    }
+
+    return json({ message: 'No supported booking update fields provided.' }, 400);
   }
 
   return json({ message: `Route not found: ${method} ${pathname}` }, 404);

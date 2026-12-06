@@ -25,6 +25,18 @@ function sanitizeBookingObject(rawObj, viewerUser) {
     delete obj.otpPlainForOwner;
   }
 
+  // Convenience REST aliases (startOtp mirrors owner-only otpPlainForOwner)
+  obj.bookingId = obj.bookingCode || String(obj._id || '');
+  obj.department = obj.tradeRole;
+  obj.serviceName = obj.isCustom ? obj.customTitle : obj.serviceId?.title || '';
+  obj.price = obj.totalAmount;
+  obj.technicianName = obj.technicianId?.name || obj.preferredTechnicianId?.name || null;
+  if (obj.otpPlainForOwner) {
+    obj.startOtp = obj.otpPlainForOwner;
+  } else {
+    delete obj.startOtp;
+  }
+
   // Strip homeowner's raw user profile coordinates for non-owners; share booking live location ONLY with assigned tech while active & explicitly consented
   if (!isOwner && obj.homeownerId && typeof obj.homeownerId === 'object') {
     const cleanOwner = { ...obj.homeownerId };
@@ -78,33 +90,4 @@ async function formatBookingForViewer(bookingId, viewerUser) {
   return sanitizeBookingObject(doc.toObject(), viewerUser);
 }
 
-async function emitBookingUpdate(io, bookingId) {
-  if (!io) return;
-  const doc = await Booking.findById(bookingId)
-    .select('+otpPlainForOwner')
-    .populate('homeownerId', 'name email phone subscriptionPlan addressLabel location')
-    .populate(
-      'technicianId',
-      'name email phone tradeRole ratingAverage completedJobsCount isOnline isVerified location'
-    )
-    .populate('preferredTechnicianId', 'name tradeRole ratingAverage completedJobsCount addressLabel')
-    .populate('serviceId');
-
-  if (!doc) return;
-  const raw = doc.toObject();
-  const ownerId = raw.homeownerId?._id ? raw.homeownerId._id.toString() : String(raw.homeownerId);
-  const techId = raw.technicianId?._id ? raw.technicianId._id.toString() : null;
-
-  const ownerPayload = sanitizeBookingObject(raw, { _id: ownerId, role: 'homeowner' });
-  io.to(`user_${ownerId}`).emit('booking_updated', ownerPayload);
-
-  if (techId) {
-    const techPayload = sanitizeBookingObject(raw, { _id: techId, role: 'technician' });
-    io.to(`user_${techId}`).emit('booking_updated', techPayload);
-  }
-
-  const adminPayload = sanitizeBookingObject(raw, { _id: 'admin', role: 'admin' });
-  io.to('role_admin').emit('booking_updated', adminPayload);
-}
-
-module.exports = { sanitizeBookingObject, formatBookingForViewer, emitBookingUpdate };
+module.exports = { sanitizeBookingObject, formatBookingForViewer };
